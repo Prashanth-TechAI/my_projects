@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Home Lead AI</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <!-- Login Form -->
+  <div id="login-container">
+    <h2>Welcome to Home Lead AI</h2>
+    <p>Please enter your Company ID or Name to continue:</p>
+    <input type="text" id="company-input" placeholder="Enter Company ID or Name" />
+    <button id="login-btn">Login</button>
+  </div>
+
+  <!-- Landing Header (hidden until login) -->
+  <header class="landing-header hidden" id="landing-header">
+    <h1>WELCOME TO HOMELEAD</h1>
+    <p>Click on the icon to chat with us</p>
+  </header>
+
+  <!-- Chatbot Toggle (hidden until login) -->
+  <div id="chat-icon" class="hidden">
+    <img src="/static/images/chat-icon.png" alt="Chat Toggle" />
+  </div>
+
+  <!-- Chat Drawer (hidden until login) -->
+  <div id="chat-drawer" class="hidden">
+    <div id="chat-header">
+      <div id="chat-logo">
+        <img src="/static/images/chat-icon.png" alt="Home Lead AI Logo" onerror="this.onerror=null;this.style.display='none';" />
+      </div>
+      <span id="chat-title">Home Lead AI</span>
+      <div class="chat-icons">
+        <span class="icon" title="Settings">&#9881;</span>
+        <span class="icon" title="Help">&#10067;</span>
+        <span class="icon" title="Minimize">&#8211;</span>
+      </div>
+      <span id="close-chat" title="Close">&times;</span>
+    </div>
+    <div id="chat-messages">
+      <!-- Chat messages will be appended here -->
+    </div>
+    <!-- Recommendations appear above the input -->
+    <div id="recommendations" class="hidden"></div>
+    <div id="chat-footer">
+      <input type="text" id="chat-input" placeholder="Type a message..." />
+      <button id="send-btn">Send</button>
+    </div>
+  </div>
+  <script src="/static/js/chat.js"></script>
+</body>
+</html>

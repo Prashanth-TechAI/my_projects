@@ -1,0 +1,11 @@
+sounddevice
+webrtcvad
+simpleaudio
+groq
+openai
+dotenv
+
+
+pip install "numpy<2" tensorflow==2.15.0 opencv-python==4.8.0.76
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+pip install ultralytics opencv-python

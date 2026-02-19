@@ -1,0 +1,2 @@
+SECRET_NAME=""
+AWS_REGION_NAME="us-east-2"

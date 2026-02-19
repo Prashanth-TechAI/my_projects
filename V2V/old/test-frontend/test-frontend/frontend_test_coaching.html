@@ -1,0 +1,1571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PAX Coaching Test Frontend</title>
+    <!-- Load LiveKit Client SDK -->
+    <script>
+        // Log when script starts loading
+        console.log('Loading LiveKit Client SDK...');
+    </script>
+    <script src="https://unpkg.com/livekit-client@latest/dist/livekit-client.umd.js" 
+            onload="console.log('LiveKit SDK loaded successfully'); if(typeof LiveKitClient !== 'undefined') console.log('LiveKitClient available'); if(typeof livekit !== 'undefined') console.log('livekit available');"
+            onerror="console.error('Failed to load LiveKit client SDK from CDN')"></script>
+    <script>
+        // Check what was loaded
+        window.addEventListener('load', function() {
+            setTimeout(() => {
+                console.log('Window loaded, checking for LiveKit SDK...');
+                console.log('typeof LiveKitClient:', typeof LiveKitClient);
+                console.log('typeof livekit:', typeof livekit);
+                console.log('typeof window.LiveKit:', typeof window.LiveKit);
+                console.log('typeof window.livekit:', typeof window.livekit);
+                // List all window properties containing 'live'
+                const liveProps = Object.keys(window).filter(k => k.toLowerCase().includes('live'));
+                console.log('Window properties containing "live":', liveProps);
+            }, 1000);
+        });
+    </script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+
+        .content {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            padding: 30px;
+        }
+
+        .panel {
+            background: #f8f9fa;
+            border-radius: 15px;
+            padding: 25px;
+            border: 2px solid #e9ecef;
+        }
+
+        .panel h2 {
+            color: #667eea;
+            margin-bottom: 20px;
+            font-size: 1.5em;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 8px;
+            color: #495057;
+            font-weight: 600;
+        }
+
+        input, select, button {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #dee2e6;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: all 0.3s;
+        }
+
+        input:focus, select:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+            margin-top: 10px;
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .status {
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            font-weight: 600;
+        }
+
+        .status.connected {
+            background: #d4edda;
+            color: #155724;
+            border: 2px solid #c3e6cb;
+        }
+
+        .status.disconnected {
+            background: #f8d7da;
+            color: #721c24;
+            border: 2px solid #f5c6cb;
+        }
+
+        .status.connecting {
+            background: #fff3cd;
+            color: #856404;
+            border: 2px solid #ffeaa7;
+        }
+
+        .log-container {
+            background: #1e1e1e;
+            color: #d4d4d4;
+            border-radius: 8px;
+            padding: 15px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            margin-top: 20px;
+        }
+
+        .log-entry {
+            margin-bottom: 8px;
+            padding: 5px;
+            border-left: 3px solid transparent;
+        }
+
+        .log-entry.info {
+            border-left-color: #4a9eff;
+        }
+
+        .log-entry.success {
+            border-left-color: #4caf50;
+        }
+
+        .log-entry.error {
+            border-left-color: #f44336;
+        }
+
+        .log-entry.warning {
+            border-left-color: #ff9800;
+        }
+
+        .coaching-message {
+            background: #e3f2fd;
+            border-left: 4px solid #2196f3;
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 8px;
+            animation: slideIn 0.3s ease;
+        }
+
+        @keyframes slideIn {
+            from {
+                opacity: 0;
+                transform: translateX(-20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateX(0);
+            }
+        }
+
+        .session-stats {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        .stat-card {
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .stat-value {
+            font-size: 2em;
+            font-weight: bold;
+            color: #667eea;
+            margin: 10px 0;
+        }
+
+        .stat-label {
+            color: #6c757d;
+            font-size: 0.9em;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .full-width {
+            grid-column: 1 / -1;
+        }
+
+        @media (max-width: 768px) {
+            .content {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🏃 PAX Coaching Test</h1>
+            <p>Test WebRTC Voice Connection & Live Coaching</p>
+        </div>
+
+        <div class="content">
+            <!-- Connection Panel -->
+            <div class="panel">
+                <h2>🔌 Connection Setup</h2>
+                
+                <div class="form-group">
+                    <label>API Base URL:</label>
+                    <input type="text" id="apiUrl" value="http://localhost:8000" placeholder="http://localhost:8000">
+                </div>
+
+                <div class="form-group">
+                    <label>Device ID:</label>
+                    <input type="text" id="deviceId" value="test-device-123" placeholder="test-device-123">
+                </div>
+
+                <div class="form-group">
+                    <label>User ID:</label>
+                    <input type="text" id="userId" value="test-user-123" placeholder="test-user-123">
+                </div>
+
+                <div class="form-group">
+                    <label>Auth Token:</label>
+                    <input type="text" id="authToken" placeholder="Bearer token or guest token">
+                </div>
+
+                <div class="form-group">
+                    <label>User Type:</label>
+                    <select id="userType">
+                        <option value="0">Authenticated User</option>
+                        <option value="1">Guest User</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label>Timezone:</label>
+                    <input type="text" id="timezone" value="America/New_York" placeholder="America/New_York">
+                </div>
+
+                <div class="form-group">
+                    <label>Device Type:</label>
+                    <select id="deviceType">
+                        <option value="2">Android</option>
+                        <option value="1">iOS</option>
+                    </select>
+                    <small style="color: #6c757d; font-size: 0.85em;">Note: API expects numeric values (1=iOS, 2=Android)</small>
+                </div>
+
+                <div class="form-group">
+                    <label>Room Type:</label>
+                    <select id="roomType">
+                        <option value="PAX">PAX</option>
+                        <option value="STRIDESTRONG">StrideStrong</option>
+                        <option value="SEEDOIL">SeedOil</option>
+                    </select>
+                </div>
+
+                <div id="connectionStatus" class="status disconnected">
+                    ⚫ Disconnected
+                </div>
+
+                <button id="connectBtn" onclick="connectToPAX()">Connect to PAX</button>
+                <button id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+            </div>
+
+            <!-- Running Session Panel -->
+            <div class="panel">
+                <h2>🏃 Running Session</h2>
+                
+                <div class="form-group">
+                    <label>Target Steps:</label>
+                    <input type="number" id="targetSteps" value="10000" min="0">
+                </div>
+
+                <div class="form-group">
+                    <label>Target Distance (km):</label>
+                    <input type="number" id="targetDistance" value="5.0" step="0.1" min="0">
+                </div>
+
+                <div id="sessionStatus" class="status disconnected">
+                    ⚫ Session Not Started
+                </div>
+
+                <div class="session-stats" id="sessionStats" style="display: none;">
+                    <div class="stat-card">
+                        <div class="stat-label">Current Steps</div>
+                        <div class="stat-value" id="currentSteps">0</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Distance (km)</div>
+                        <div class="stat-value" id="currentDistance">0.0</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Time (seconds)</div>
+                        <div class="stat-value" id="elapsedTime">0</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Pace (min/km)</div>
+                        <div class="stat-value" id="currentPace">--</div>
+                    </div>
+                </div>
+
+                <div class="controls">
+                    <button onclick="startSession()" id="startBtn" disabled>Start Session</button>
+                    <button onclick="pauseSession()" id="pauseBtn" disabled>Pause</button>
+                    <button onclick="resumeSession()" id="resumeBtn" disabled>Resume</button>
+                    <button onclick="stopSession()" id="stopBtn" disabled>Stop</button>
+                    <button onclick="simulateUpdate()" id="simulateBtn" disabled class="full-width">Simulate Running Update</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Voice Commands Panel -->
+        <div class="panel" style="grid-column: 1 / -1; margin: 0 30px 20px 30px;">
+            <h2>🎤 Voice Commands</h2>
+            <p style="color: #6c757d; margin-bottom: 20px;">
+                <strong>Two ways to test voice commands:</strong><br>
+                1. <strong>Web Speech API</strong> (below) - Local recognition for testing UI<br>
+                2. <strong>LiveKit Microphone</strong> - Your voice goes directly to PAX agent via WebRTC<br><br>
+                <strong>Voice Commands:</strong> "start running session", "pause session", "resume session", "stop session"
+            </p>
+            
+            <div class="form-group">
+                <div id="voiceStatus" class="status disconnected" style="text-align: center; font-size: 1.1em;">
+                    🎤 Voice Recognition: Ready
+                </div>
+            </div>
+            
+            <div style="display: flex; gap: 10px; margin-top: 15px;">
+                <button id="startVoiceBtn" onclick="startVoiceRecognition()" disabled style="flex: 1;">
+                    🎤 Start Listening
+                </button>
+                <button id="stopVoiceBtn" onclick="stopVoiceRecognition()" disabled style="flex: 1;">
+                    ⏹️ Stop Listening
+                </button>
+                <button id="testAudioBtn" onclick="testAudioPlayback()" disabled style="flex: 1;">
+                    🔊 Test Audio
+                </button>
+            </div>
+            
+            <div id="voiceCommands" style="margin-top: 20px;">
+                <h3 style="color: #667eea; margin-bottom: 10px; font-size: 1.1em;">Recognized Commands:</h3>
+                <div id="voiceCommandsList" style="max-height: 150px; overflow-y: auto;"></div>
+            </div>
+        </div>
+
+        <!-- Coaching Messages Panel -->
+        <div class="panel" style="grid-column: 1 / -1; margin: 0 30px 30px 30px;">
+            <h2>💬 Coaching Messages</h2>
+            <div id="coachingMessages"></div>
+        </div>
+
+        <!-- Log Panel -->
+        <div class="panel" style="grid-column: 1 / -1; margin: 0 30px 30px 30px;">
+            <h2>📋 Activity Log</h2>
+            <div class="log-container" id="logContainer"></div>
+        </div>
+    </div>
+
+    <script>
+        // Global state
+        let livekitRoom = null;
+        let isConnected = false;
+        let sessionActive = false;
+        let currentSteps = 0;
+        let currentDistance = 0;
+        let elapsedTime = 0;
+        let updateInterval = null;
+        let runningUpdateInterval = null; // For sending updates every 30 seconds
+        
+        // Voice recognition state
+        let recognition = null;
+        let isListening = false;
+        let voiceCommands = [];
+        
+        // Audio element for agent TTS (reused for all audio tracks)
+        let agentAudioElement = null;
+
+        // Logging function
+        function log(message, type = 'info') {
+            const logContainer = document.getElementById('logContainer');
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            const timestamp = new Date().toLocaleTimeString();
+            entry.textContent = `[${timestamp}] ${message}`;
+            logContainer.appendChild(entry);
+            logContainer.scrollTop = logContainer.scrollHeight;
+            console.log(`[${type.toUpperCase()}] ${message}`);
+        }
+
+        // Update connection status
+        function updateConnectionStatus(status, message) {
+            const statusEl = document.getElementById('connectionStatus');
+            statusEl.className = `status ${status}`;
+            const icons = {
+                'connected': '🟢',
+                'disconnected': '⚫',
+                'connecting': '🟡'
+            };
+            statusEl.textContent = `${icons[status] || '⚫'} ${message}`;
+        }
+
+        // Update session status
+        function updateSessionStatus(status, message) {
+            const statusEl = document.getElementById('sessionStatus');
+            statusEl.className = `status ${status}`;
+            const icons = {
+                'active': '🟢',
+                'paused': '🟡',
+                'stopped': '⚫',
+                'not_started': '⚫'
+            };
+            statusEl.textContent = `${icons[status] || '⚫'} ${message}`;
+        }
+
+        // Add coaching message
+        function addCoachingMessage(message) {
+            const container = document.getElementById('coachingMessages');
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'coaching-message';
+            msgDiv.textContent = message;
+            container.appendChild(msgDiv);
+            container.scrollTop = container.scrollHeight;
+            log(`Coaching: ${message}`, 'success');
+        }
+
+        // Get connection details from API
+        async function getConnectionDetails() {
+            const apiUrl = document.getElementById('apiUrl').value;
+            const deviceId = document.getElementById('deviceId').value;
+            const userId = document.getElementById('userId').value;
+            const authToken = document.getElementById('authToken').value;
+            const timezone = document.getElementById('timezone').value;
+            const deviceType = document.getElementById('deviceType').value;
+            const roomType = document.getElementById('roomType').value;
+            const userType = document.getElementById('userType').value; // 0 = authenticated, 1 = guest
+
+            const url = `${apiUrl}/api/connection-details`;
+            
+            // Convert device type to integer (API expects: 1=iOS, 2=Android)
+            const deviceTypeInt = parseInt(deviceType);
+            if (isNaN(deviceTypeInt) || (deviceTypeInt !== 1 && deviceTypeInt !== 2)) {
+                throw new Error('Invalid device type. Must be 1 (iOS) or 2 (Android)');
+            }
+            
+            const headers = {
+                'device_id': deviceId,
+                'timezone': timezone,
+                'device_type': deviceTypeInt.toString(), // Convert to string for header
+                'is-guest-user': userType, // Required header: "0" for authenticated, "1" for guest
+            };
+
+            if (authToken) {
+                headers['Authorization'] = authToken.startsWith('Bearer ') ? authToken : `Bearer ${authToken}`;
+            } else {
+                // If no auth token provided, still need to send something for guest users
+                if (userType === '1') {
+                    log('Warning: Guest user requires an auth token. Please provide a guest token.', 'warning');
+                } else {
+                    log('Warning: Authenticated user requires an auth token. Please provide a Bearer token.', 'warning');
+                }
+            }
+
+            log(`Fetching connection details from ${url}...`, 'info');
+
+            try {
+                log(`Request URL: ${url}`, 'info');
+                log(`Request headers: ${JSON.stringify(headers, null, 2)}`, 'info');
+                
+                const response = await fetch(url, {
+                    method: 'GET',
+                    headers: headers
+                });
+
+                log(`Response status: ${response.status} ${response.statusText}`, 'info');
+
+                if (!response.ok) {
+                    let errorText = '';
+                    try {
+                        errorText = await response.text();
+                        log(`Error response body: ${errorText}`, 'error');
+                    } catch (e) {
+                        errorText = 'Could not read error response';
+                    }
+                    
+                    if (response.status === 404) {
+                        throw new Error(`404 Not Found: The endpoint ${url} does not exist. Please check:\n1. Server is running\n2. Correct API URL\n3. Endpoint path is correct`);
+                    } else if (response.status === 401) {
+                        throw new Error(`401 Unauthorized: Invalid or missing auth token. Please check your Authorization header.`);
+                    } else if (response.status === 400) {
+                        throw new Error(`400 Bad Request: ${errorText || 'Missing required headers (device_id, timezone, device_type)'}`);
+                    } else {
+                        throw new Error(`HTTP ${response.status}: ${errorText || response.statusText}`);
+                    }
+                }
+
+                const data = await response.json();
+                log(`Response data: ${JSON.stringify(data, null, 2)}`, 'info');
+                
+                if (data.code === 200 && data.data) {
+                    log('Connection details received successfully', 'success');
+                    return data.data;
+                } else {
+                    throw new Error(data.message || 'Failed to get connection details');
+                }
+            } catch (error) {
+                log(`Error getting connection details: ${error.message}`, 'error');
+                throw error;
+            }
+        }
+
+        // Connect to LiveKit
+        async function connectToLiveKit(connectionDetails) {
+            log('Connecting to LiveKit...', 'info');
+            log(`Server URL: ${connectionDetails.serverUrl}`, 'info');
+            log(`Room Name: ${connectionDetails.roomName}`, 'info');
+            log(`Token length: ${connectionDetails.participantToken ? connectionDetails.participantToken.length : 0}`, 'info');
+            
+            // Check if LiveKit client is loaded - try multiple possible global names
+            let LiveKit = null;
+            if (typeof LiveKitClient !== 'undefined') {
+                LiveKit = LiveKitClient;
+                log('LiveKit SDK loaded as LiveKitClient', 'info');
+            } else if (typeof livekit !== 'undefined') {
+                LiveKit = livekit;
+                log('LiveKit SDK loaded as livekit', 'info');
+            } else if (typeof window.LiveKit !== 'undefined') {
+                LiveKit = window.LiveKit;
+                log('LiveKit SDK loaded as window.LiveKit', 'info');
+            } else if (typeof window.livekit !== 'undefined') {
+                LiveKit = window.livekit;
+                log('LiveKit SDK loaded as window.livekit', 'info');
+            } else {
+                // Try to find it in window object
+                for (let key in window) {
+                    if (key.toLowerCase().includes('livekit') && window[key] && window[key].Room) {
+                        LiveKit = window[key];
+                        log(`LiveKit SDK found as window.${key}`, 'info');
+                        break;
+                    }
+                }
+            }
+            
+            if (!LiveKit || !LiveKit.Room) {
+                log('Available window objects:', 'error');
+                console.log('Window objects:', Object.keys(window).filter(k => k.toLowerCase().includes('live')));
+                throw new Error('LiveKit Client SDK not loaded. Please check the browser console for script loading errors.');
+            }
+            
+            try {
+                const room = new LiveKit.Room();
+                
+                // Set up event handlers BEFORE connecting
+                room.on('connected', () => {
+                    log('✅ Connected to LiveKit room successfully!', 'success');
+                    updateConnectionStatus('connected', 'Connected to PAX');
+                    isConnected = true;
+                    updateButtons();
+                    
+                    // Subscribe to all remote participants' audio tracks
+                    // Use a small delay to ensure remoteParticipants is populated
+                    setTimeout(() => {
+                        try {
+                            log('Checking for existing remote participants...', 'info');
+                            
+                            // Check if remoteParticipants exists and is iterable
+                            if (room.remoteParticipants && typeof room.remoteParticipants.forEach === 'function') {
+                                const participants = Array.from(room.remoteParticipants.values());
+                                log(`Found ${participants.length} remote participant(s)`, 'info');
+                                
+                                participants.forEach((participant) => {
+                                    if (participant) {
+                                        log(`Found remote participant: ${participant.identity}`, 'info');
+                                        
+                                        // Check if audioTracks exists
+                                        if (participant.audioTracks && typeof participant.audioTracks.forEach === 'function') {
+                                            participant.audioTracks.forEach((publication) => {
+                                                if (publication && publication.track) {
+                                                    log(`Subscribing to existing audio track from ${participant.identity}`, 'info');
+                                                    if (room.localParticipant && typeof room.localParticipant.setSubscribed === 'function') {
+                                                        room.localParticipant.setSubscribed(publication, true);
+                                                    }
+                                                } else {
+                                                    log(`Waiting for audio track from ${participant.identity}`, 'info');
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+                            } else {
+                                log('No remote participants found yet (this is normal if agent hasn\'t joined)', 'info');
+                            }
+                        } catch (error) {
+                            log(`Error checking remote participants: ${error.message}`, 'warning');
+                            console.error('Remote participants check error:', error);
+                        }
+                    }, 500); // Small delay to ensure room is fully initialized
+                });
+
+                room.on('disconnected', (reason) => {
+                    log(`Disconnected from LiveKit room. Reason: ${reason}`, 'warning');
+                    updateConnectionStatus('disconnected', 'Disconnected');
+                    isConnected = false;
+                    // Stop voice recognition if active
+                    if (isListening) {
+                        stopVoiceRecognition();
+                    }
+                    // Don't destroy audio element on disconnect - keep it for reconnection
+                    // The track will be reattached when reconnected
+                    updateButtons();
+                });
+                
+                room.on('reconnecting', () => {
+                    log('Reconnecting to LiveKit room...', 'info');
+                    updateConnectionStatus('connecting', 'Reconnecting...');
+                });
+                
+                room.on('reconnected', () => {
+                    log('Reconnected to LiveKit room', 'success');
+                    updateConnectionStatus('connected', 'Connected to PAX');
+                    
+                    // Re-subscribe to all remote participants' audio tracks after reconnection
+                    setTimeout(() => {
+                        try {
+                            log('Re-subscribing to remote participants after reconnection...', 'info');
+                            
+                            if (room.remoteParticipants && typeof room.remoteParticipants.forEach === 'function') {
+                                const participants = Array.from(room.remoteParticipants.values());
+                                
+                                participants.forEach((participant) => {
+                                    if (participant) {
+                                        log(`Found remote participant after reconnect: ${participant.identity}`, 'info');
+                                        
+                                        if (participant.audioTracks && typeof participant.audioTracks.forEach === 'function') {
+                                            participant.audioTracks.forEach((publication) => {
+                                                if (publication && publication.track) {
+                                                    log(`Re-subscribing to audio track from ${participant.identity}`, 'info');
+                                                    if (room.localParticipant && typeof room.localParticipant.setSubscribed === 'function') {
+                                                        room.localParticipant.setSubscribed(publication, true);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        } catch (error) {
+                            log(`Error re-subscribing to remote participants: ${error.message}`, 'warning');
+                            console.error('Re-subscription error:', error);
+                        }
+                    }, 500);
+                });
+                
+                room.on('error', (error) => {
+                    log(`LiveKit room error: ${error.message || error}`, 'error');
+                    console.error('LiveKit error details:', error);
+                });
+
+                // Handle participant connected - subscribe to their tracks
+                room.on('participantConnected', (participant) => {
+                    if (!participant) {
+                        log('Participant connected event received but participant is null', 'warning');
+                        return;
+                    }
+                    
+                    log(`Participant connected: ${participant.identity}`, 'info');
+                    log(`Participant identity details: ${JSON.stringify({
+                        identity: participant.identity,
+                        isLocal: participant.isLocal,
+                        sid: participant.sid
+                    })}`, 'info');
+                    
+                    // Check if this is the agent (not the local user)
+                    const isAgent = !participant.isLocal;
+                    
+                    if (isAgent) {
+                        log(`🤖 Agent participant detected: ${participant.identity}`, 'success');
+                        
+                        // Subscribe to all audio tracks from agent
+                        if (participant.audioTracks && typeof participant.audioTracks.forEach === 'function') {
+                            participant.audioTracks.forEach((publication) => {
+                                if (publication && publication.track) {
+                                    log(`Subscribing to existing agent audio track`, 'info');
+                                    if (room.localParticipant && typeof room.localParticipant.setSubscribed === 'function') {
+                                        room.localParticipant.setSubscribed(publication, true);
+                                    }
+                                }
+                            });
+                        }
+                        
+                        // Listen for new tracks from this agent
+                        participant.on('trackPublished', (publication) => {
+                            if (publication && publication.kind === 'audio') {
+                                log(`Agent published new audio track`, 'info');
+                                if (room.localParticipant && typeof room.localParticipant.setSubscribed === 'function') {
+                                    room.localParticipant.setSubscribed(publication, true);
+                                }
+                            }
+                        });
+                    }
+                });
+                
+                room.on('trackSubscribed', (track, publication, participant) => {
+                    log(`Track subscribed: ${track.kind} from ${participant.identity} (isLocal: ${participant.isLocal})`, 'info');
+                    
+                    if (track.kind === 'audio') {
+                        log(`🎵 Setting up audio playback for ${participant.identity}`, 'info');
+                        
+                        // Check if this is the agent (not the local user)
+                        // Agent is any participant that is NOT the local participant
+                        const isAgent = !participant.isLocal;
+                        
+                        log(`Audio track from ${isAgent ? 'AGENT' : 'USER'}: ${participant.identity}`, 'info');
+                        
+                        if (isAgent) {
+                            log(`🎤 This is the agent's audio track - setting up playback`, 'info');
+                            
+                            // Create or reuse audio element for agent
+                            if (!agentAudioElement) {
+                                agentAudioElement = new Audio();
+                                agentAudioElement.autoplay = true;
+                                agentAudioElement.volume = 1.0;
+                                
+                                // Add event listeners
+                                agentAudioElement.addEventListener('play', () => {
+                                    log(`▶️ Agent audio started playing`, 'success');
+                                });
+                                
+                                agentAudioElement.addEventListener('ended', () => {
+                                    log(`⏹️ Agent audio playback ended`, 'info');
+                                });
+                                
+                                agentAudioElement.addEventListener('error', (e) => {
+                                    log(`❌ Agent audio error: ${e.message}`, 'error');
+                                    console.error('Agent audio error:', e);
+                                });
+                                
+                                agentAudioElement.addEventListener('loadedmetadata', () => {
+                                    log(`📊 Agent audio metadata loaded`, 'info');
+                                });
+                                
+                                agentAudioElement.addEventListener('canplay', () => {
+                                    log(`✅ Agent audio can play`, 'success');
+                                });
+                                
+                                log(`✅ Created agent audio element`, 'success');
+                            }
+                            
+                            // Attach track to audio element using LiveKit's attach method
+                            try {
+                                // Detach any existing track first to avoid conflicts
+                                if (agentAudioElement.srcObject) {
+                                    const existingTracks = agentAudioElement.srcObject.getTracks();
+                                    existingTracks.forEach(t => {
+                                        t.stop();
+                                        log(`Stopped existing audio track: ${t.id}`, 'info');
+                                    });
+                                }
+                                
+                                // Use LiveKit's built-in attach method (preferred)
+                                if (typeof track.attach === 'function') {
+                                    track.attach(agentAudioElement);
+                                    log(`✅ Agent audio track attached using track.attach()`, 'success');
+                                    log(`Track ID: ${track.trackId}, Stream ID: ${track.streamId}`, 'info');
+                                } else {
+                                    // Fallback: Create MediaStream if attach() not available
+                                    const stream = new MediaStream([track.mediaStreamTrack]);
+                                    agentAudioElement.srcObject = stream;
+                                    log(`✅ Agent audio track attached using MediaStream`, 'success');
+                                    log(`MediaStreamTrack ID: ${track.mediaStreamTrack.id}, enabled: ${track.mediaStreamTrack.enabled}`, 'info');
+                                }
+                                
+                                // Log track state
+                                log(`Audio element readyState: ${agentAudioElement.readyState} (0=HAVE_NOTHING, 1=HAVE_METADATA, 2=HAVE_CURRENT_DATA, 3=HAVE_FUTURE_DATA, 4=HAVE_ENOUGH_DATA)`, 'info');
+                                log(`Track enabled: ${track.mediaStreamTrack.enabled}, muted: ${track.mediaStreamTrack.muted}`, 'info');
+                                
+                                // Wait a bit for the track to be ready, then try to play
+                                setTimeout(() => {
+                                    // Try to play (browser may require user interaction first)
+                                    const playPromise = agentAudioElement.play();
+                                    if (playPromise !== undefined) {
+                                        playPromise.then(() => {
+                                            log(`✅ Agent audio playback started successfully`, 'success');
+                                            log(`Audio element currentTime: ${agentAudioElement.currentTime}, duration: ${agentAudioElement.duration}`, 'info');
+                                        }).catch(err => {
+                                            log(`⚠️ Autoplay blocked or error: ${err.message}`, 'warning');
+                                            log(`💡 Tip: Click anywhere on the page to enable audio playback`, 'info');
+                                            console.error('Audio play error:', err);
+                                            
+                                            // Try again after user interaction
+                                            const enableAudio = () => {
+                                                agentAudioElement.play().then(() => {
+                                                    log(`✅ Audio playback enabled after user interaction`, 'success');
+                                                    document.removeEventListener('click', enableAudio);
+                                                }).catch(e => {
+                                                    log(`❌ Still cannot play audio: ${e.message}`, 'error');
+                                                });
+                                            };
+                                            document.addEventListener('click', enableAudio, { once: true });
+                                        });
+                                    }
+                                }, 100); // Small delay to ensure track is ready
+                                
+                                // Monitor track state changes
+                                track.mediaStreamTrack.addEventListener('ended', () => {
+                                    log(`🔚 Agent audio track ended`, 'info');
+                                });
+                                
+                                track.mediaStreamTrack.addEventListener('mute', () => {
+                                    log(`🔇 Agent audio track muted`, 'warning');
+                                });
+                                
+                                track.mediaStreamTrack.addEventListener('unmute', () => {
+                                    log(`🔊 Agent audio track unmuted`, 'info');
+                                });
+                                
+                            } catch (attachError) {
+                                log(`❌ Error attaching track: ${attachError.message}`, 'error');
+                                console.error('Track attach error:', attachError);
+                                console.error('Track details:', {
+                                    kind: track.kind,
+                                    id: track.trackId,
+                                    streamId: track.streamId,
+                                    mediaStreamTrack: track.mediaStreamTrack,
+                                    hasAttach: typeof track.attach === 'function',
+                                    trackState: track.mediaStreamTrack ? {
+                                        id: track.mediaStreamTrack.id,
+                                        enabled: track.mediaStreamTrack.enabled,
+                                        muted: track.mediaStreamTrack.muted,
+                                        readyState: track.mediaStreamTrack.readyState
+                                    } : 'No mediaStreamTrack'
+                                });
+                            }
+                        } else {
+                            log(`👤 This is user's audio track - skipping playback setup`, 'info');
+                        }
+                    }
+                });
+                
+                // Also handle trackUnsubscribed to clean up
+                room.on('trackUnsubscribed', (track, publication, participant) => {
+                    if (track.kind === 'audio' && !participant.isLocal) {
+                        log(`Agent audio track unsubscribed: ${participant.identity}`, 'info');
+                        // Detach track from audio element
+                        if (agentAudioElement && typeof track.detach === 'function') {
+                            try {
+                                track.detach(agentAudioElement);
+                                log(`Agent audio track detached`, 'info');
+                            } catch (e) {
+                                log(`Error detaching track: ${e.message}`, 'warning');
+                            }
+                        }
+                    }
+                });
+
+                room.on('dataReceived', (payload, participant, kind, topic) => {
+                    log(`Data received on topic: ${topic}`, 'info');
+                    try {
+                        let data;
+                        if (typeof payload === 'string') {
+                            data = JSON.parse(payload);
+                        } else {
+                            data = JSON.parse(new TextDecoder().decode(payload));
+                        }
+                        
+                        log(`Received data: ${JSON.stringify(data)}`, 'info');
+                        
+                        // Handle coaching messages from Redis (via running_coaching_service)
+                        if (data.type === 'coaching_message' || data.message) {
+                            const message = data.message || data.text || JSON.stringify(data);
+                            addCoachingMessage(message);
+                        }
+                        
+                        // Handle running session control updates
+                        if (data.type === 'running_session_control' || data.running_session) {
+                            log(`Running session update: ${JSON.stringify(data)}`, 'info');
+                            if (data.running_session) {
+                                updateSessionFromData(data.running_session);
+                            }
+                        }
+                        
+                        // Handle additional_data topic (emotion, navigation, transcription)
+                        if (topic === 'additional_data') {
+                            log(`Additional data: ${JSON.stringify(data)}`, 'info');
+                        }
+                    } catch (e) {
+                        log(`Error parsing data: ${e.message}`, 'error');
+                    }
+                });
+
+                // Connect to room with timeout
+                log('Attempting to connect to room...', 'info');
+                
+                const connectPromise = room.connect(
+                    connectionDetails.serverUrl,
+                    connectionDetails.participantToken
+                );
+                
+                // Add timeout to connection
+                const timeoutPromise = new Promise((_, reject) => {
+                    setTimeout(() => reject(new Error('Connection timeout after 30 seconds')), 30000);
+                });
+                
+                await Promise.race([connectPromise, timeoutPromise]);
+                
+                log('Room.connect() completed, waiting for connected event...', 'info');
+                
+                // Wait a bit for the connected event to fire
+                await new Promise((resolve) => {
+                    const checkConnected = setInterval(() => {
+                        if (isConnected) {
+                            clearInterval(checkConnected);
+                            resolve();
+                        }
+                    }, 100);
+                    
+                    // Timeout after 5 seconds
+                    setTimeout(() => {
+                        clearInterval(checkConnected);
+                        if (!isConnected) {
+                            log('Warning: Connected event not fired, but connection may have succeeded', 'warning');
+                        }
+                        resolve();
+                    }, 5000);
+                });
+
+                // Enable microphone for voice commands
+                try {
+                    await room.localParticipant.setMicrophoneEnabled(true);
+                    log('Microphone enabled - ready for voice commands', 'success');
+                } catch (micError) {
+                    log(`Microphone enable failed: ${micError.message}. Please allow microphone access.`, 'error');
+                    // Don't throw - microphone is optional for testing
+                }
+
+                livekitRoom = room;
+                return room;
+            } catch (error) {
+                log(`Error connecting to LiveKit: ${error.message}`, 'error');
+                log(`Error stack: ${error.stack}`, 'error');
+                console.error('Full error object:', error);
+                throw error;
+            }
+        }
+
+        // Send running update via WebRTC data channel
+        // Status can be: "start", "stop", "pause", "resume", or "active"
+        function sendRunningUpdate(status = "active") {
+            if (!livekitRoom) {
+                return;
+            }
+
+            const deviceId = document.getElementById('deviceId').value;
+            const userId = document.getElementById('userId').value;
+            const targetSteps = parseInt(document.getElementById('targetSteps').value) || 0;
+            const targetDistance = parseFloat(document.getElementById('targetDistance').value) || null;
+            
+            // Calculate current pace
+            let currentPace = null;
+            if (currentDistance > 0 && elapsedTime > 0) {
+                currentPace = (elapsedTime / 60) / currentDistance; // min per km
+            }
+            
+            // Determine goal type based on what's set
+            let goalType = "distance"; // default
+            if (targetDistance && targetDistance > 0) {
+                goalType = "distance";
+            } else if (targetSteps && targetSteps > 0) {
+                goalType = "calories"; // steps-based goals are typically calorie-focused
+            } else {
+                goalType = "speed"; // pace-based goals
+            }
+            
+            // Get or generate session ID (store it for the session)
+            if (!window.currentSessionId) {
+                window.currentSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+            }
+            
+            // Determine session type (running or workout)
+            const sessionType = "running";
+
+            const payload = {
+                type: "pace_coaching_update",
+                agent_name: "stride_strong",
+                data: {
+                    device_id: deviceId,
+                    user_id: userId,
+                    session_id: window.currentSessionId,
+                    session_type: sessionType, // "running" or "workout"
+                    status: status, // "start", "stop", "pause", "resume", or "active"
+                    goal_type: goalType, // "distance", "speed", or "calories"
+                    
+                    // Target goals
+                    target_distance_km: targetDistance || null,
+                    target_steps: targetSteps || null,
+                    target_pace_min_per_km: null, // Can be set if needed
+                    target_calories: null, // Can be set if needed
+                    
+                    // Current progress
+                    current_distance_km: currentDistance,
+                    current_steps: currentSteps,
+                    current_pace_min_per_km: currentPace,
+                    current_calories: null, // Can be calculated or sent from frontend
+                    elapsed_time_seconds: elapsedTime,
+                    is_moving: true,
+                    
+                    // Additional progress data
+                    current_progress: {
+                        distance_percent: targetDistance ? (currentDistance / targetDistance) * 100 : null,
+                        steps_percent: targetSteps ? (currentSteps / targetSteps) * 100 : null,
+                        time_remaining_seconds: null, // Can be calculated
+                        average_pace_min_per_km: currentPace,
+                        current_speed_kmh: currentPace ? (60 / currentPace) : null
+                    }
+                }
+            };
+
+            try {
+                const payloadStr = JSON.stringify(payload);
+                log(`📤 Sending pace coaching update: ${payloadStr}`, 'info');
+                log(`📤 Payload structure - type: ${payload.type}, agent_name: ${payload.agent_name}`, 'info');
+                
+                livekitRoom.localParticipant.publishData(
+                    new TextEncoder().encode(payloadStr),
+                    { reliable: true }
+                );
+                log(`✅ Sent pace coaching update via WebRTC (status: ${status}, goal: ${goalType}, agent: ${payload.agent_name})`, 'success');
+                log(`📊 Payload data: ${JSON.stringify(payload.data)}`, 'info');
+            } catch (error) {
+                log(`❌ Error sending pace coaching update: ${error.message}`, 'error');
+                console.error('Full error:', error);
+            }
+        }
+
+        // Main connect function
+        async function connectToPAX() {
+            try {
+                updateConnectionStatus('connecting', 'Connecting...');
+                updateButtons();
+
+                // Get connection details
+                const connectionDetails = await getConnectionDetails();
+                
+                // Validate connection details
+                if (!connectionDetails.serverUrl || !connectionDetails.participantToken) {
+                    throw new Error('Invalid connection details: missing serverUrl or participantToken');
+                }
+                
+                log(`Connection details validated. Server: ${connectionDetails.serverUrl}`, 'info');
+
+                // Connect to LiveKit
+                await connectToLiveKit(connectionDetails);
+
+                // Note: WebRTC data channel is used for running updates, no WebSocket needed
+                log('Successfully connected to PAX via WebRTC!', 'success');
+            } catch (error) {
+                log(`Connection failed: ${error.message}`, 'error');
+                updateConnectionStatus('disconnected', 'Connection Failed');
+                updateButtons();
+            }
+        }
+
+        // Disconnect
+        async function disconnect() {
+            // Stop voice recognition
+            if (isListening) {
+                stopVoiceRecognition();
+            }
+            
+            if (livekitRoom) {
+                await livekitRoom.disconnect();
+                livekitRoom = null;
+            }
+
+            if (updateInterval) {
+                clearInterval(updateInterval);
+                updateInterval = null;
+            }
+
+            if (runningUpdateInterval) {
+                clearInterval(runningUpdateInterval);
+                runningUpdateInterval = null;
+            }
+
+            isConnected = false;
+            sessionActive = false;
+            updateConnectionStatus('disconnected', 'Disconnected');
+            updateSessionStatus('not_started', 'Session Not Started');
+            updateButtons();
+            log('Disconnected from PAX', 'info');
+        }
+
+        // Start session (via voice command "start running session" or manually)
+        function startSession() {
+            if (!livekitRoom) {
+                log('Not connected to LiveKit. Please connect first.', 'error');
+                return;
+            }
+
+            sessionActive = true;
+            currentSteps = 0;
+            currentDistance = 0;
+            elapsedTime = 0;
+            updateSessionStatus('active', 'Session Active');
+            document.getElementById('sessionStats').style.display = 'grid';
+            updateButtons();
+
+            // Send "start" status via WebRTC
+            sendRunningUpdate("start");
+
+            // Start update interval for UI
+            updateInterval = setInterval(() => {
+                elapsedTime++;
+                updateStats();
+            }, 1000);
+
+            // Start sending running updates via WebRTC every 30 seconds with "active" status
+            runningUpdateInterval = setInterval(() => {
+                sendRunningUpdate("active");
+            }, 30000); // Every 30 seconds
+
+            log('Session started - updates will be sent via WebRTC every 30 seconds', 'success');
+        }
+
+        // Pause session
+        function pauseSession() {
+            if (!livekitRoom) {
+                log('Not connected to LiveKit', 'error');
+                return;
+            }
+
+            // Send "pause" status via WebRTC
+            sendRunningUpdate("pause");
+
+            updateSessionStatus('paused', 'Session Paused');
+            if (updateInterval) {
+                clearInterval(updateInterval);
+                updateInterval = null;
+            }
+            if (runningUpdateInterval) {
+                clearInterval(runningUpdateInterval);
+                runningUpdateInterval = null;
+            }
+            log('Session paused', 'info');
+        }
+
+        // Resume session
+        function resumeSession() {
+            if (!livekitRoom) {
+                log('Not connected to LiveKit', 'error');
+                return;
+            }
+
+            sessionActive = true;
+            updateSessionStatus('active', 'Session Active');
+            
+            // Send "resume" status via WebRTC
+            sendRunningUpdate("resume");
+            
+            // Resume update interval for UI
+            updateInterval = setInterval(() => {
+                elapsedTime++;
+                updateStats();
+            }, 1000);
+
+            // Resume sending running updates via WebRTC every 30 seconds with "active" status
+            runningUpdateInterval = setInterval(() => {
+                sendRunningUpdate("active");
+            }, 30000);
+
+            log('Session resumed', 'info');
+        }
+
+        // Stop session
+        function stopSession() {
+            if (!livekitRoom) {
+                log('Not connected to LiveKit', 'error');
+                return;
+            }
+
+            // Send "stop" status via WebRTC
+            sendRunningUpdate("stop");
+
+            sessionActive = false;
+            updateSessionStatus('stopped', 'Session Stopped');
+            if (updateInterval) {
+                clearInterval(updateInterval);
+                updateInterval = null;
+            }
+            if (runningUpdateInterval) {
+                clearInterval(runningUpdateInterval);
+                runningUpdateInterval = null;
+            }
+            document.getElementById('sessionStats').style.display = 'none';
+            updateButtons();
+            log('Session stopped', 'info');
+        }
+
+        // Simulate running update (for testing)
+        function simulateUpdate() {
+            if (!sessionActive) {
+                log('Session not active', 'warning');
+                return;
+            }
+
+            // Simulate progress
+            currentSteps += Math.floor(Math.random() * 100) + 50;
+            currentDistance += (Math.random() * 0.1) + 0.05;
+
+            // Send update via WebRTC immediately with "active" status (for testing)
+            sendRunningUpdate("active");
+
+            updateStats();
+            log(`Simulated update: ${currentSteps} steps, ${currentDistance.toFixed(2)}km`, 'info');
+        }
+
+        // Update stats display
+        function updateStats() {
+            document.getElementById('currentSteps').textContent = currentSteps;
+            document.getElementById('currentDistance').textContent = currentDistance.toFixed(2);
+            document.getElementById('elapsedTime').textContent = elapsedTime;
+
+            if (currentDistance > 0 && elapsedTime > 0) {
+                const pace = (elapsedTime / 60) / currentDistance;
+                document.getElementById('currentPace').textContent = pace.toFixed(2);
+            }
+        }
+
+        // Update session from received data
+        function updateSessionFromData(sessionData) {
+            if (sessionData.current_steps !== undefined) {
+                currentSteps = sessionData.current_steps;
+            }
+            if (sessionData.current_distance_km !== undefined) {
+                currentDistance = sessionData.current_distance_km;
+            }
+            if (sessionData.elapsed_time_seconds !== undefined) {
+                elapsedTime = Math.floor(sessionData.elapsed_time_seconds);
+            }
+            updateStats();
+            
+            // Update session status
+            if (sessionData.status) {
+                const statusMap = {
+                    'ACTIVE': 'active',
+                    'PAUSED': 'paused',
+                    'STOPPED': 'stopped'
+                };
+                const status = statusMap[sessionData.status] || 'not_started';
+                updateSessionStatus(status, `Session ${sessionData.status}`);
+            }
+        }
+
+        // Voice Recognition Functions
+        function initializeVoiceRecognition() {
+            // Check if browser supports Web Speech API
+            if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+                log('Web Speech API not supported in this browser', 'error');
+                document.getElementById('voiceStatus').textContent = '❌ Voice Recognition: Not Supported';
+                return false;
+            }
+
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            
+            recognition.continuous = true;
+            recognition.interimResults = false;
+            recognition.lang = 'en-US';
+
+            recognition.onstart = () => {
+                isListening = true;
+                document.getElementById('voiceStatus').textContent = '🎤 Voice Recognition: Listening...';
+                document.getElementById('voiceStatus').className = 'status connecting';
+                log('Voice recognition started', 'success');
+            };
+
+            recognition.onresult = (event) => {
+                const last = event.results.length - 1;
+                const command = event.results[last][0].transcript.trim();
+                
+                log(`Voice command recognized: "${command}"`, 'info');
+                addVoiceCommand(command);
+                processVoiceCommand(command);
+            };
+
+            recognition.onerror = (event) => {
+                log(`Voice recognition error: ${event.error}`, 'error');
+                if (event.error === 'no-speech') {
+                    document.getElementById('voiceStatus').textContent = '🎤 Voice Recognition: No speech detected';
+                } else {
+                    document.getElementById('voiceStatus').textContent = `❌ Voice Recognition: ${event.error}`;
+                }
+            };
+
+            recognition.onend = () => {
+                isListening = false;
+                document.getElementById('voiceStatus').textContent = '🎤 Voice Recognition: Stopped';
+                document.getElementById('voiceStatus').className = 'status disconnected';
+                log('Voice recognition stopped', 'info');
+                
+                // Update button states
+                document.getElementById('startVoiceBtn').disabled = !isConnected;
+                document.getElementById('stopVoiceBtn').disabled = true;
+            };
+
+            return true;
+        }
+
+        function startVoiceRecognition() {
+            if (!recognition) {
+                if (!initializeVoiceRecognition()) {
+                    return;
+                }
+            }
+
+            if (!isConnected) {
+                log('Please connect to PAX first', 'warning');
+                return;
+            }
+
+            try {
+                recognition.start();
+                document.getElementById('startVoiceBtn').disabled = true;
+                document.getElementById('stopVoiceBtn').disabled = false;
+                log('Started voice recognition', 'success');
+            } catch (error) {
+                log(`Error starting voice recognition: ${error.message}`, 'error');
+            }
+        }
+
+        function stopVoiceRecognition() {
+            if (recognition && isListening) {
+                recognition.stop();
+                document.getElementById('startVoiceBtn').disabled = false;
+                document.getElementById('stopVoiceBtn').disabled = true;
+                log('Stopped voice recognition', 'info');
+            }
+        }
+
+        function addVoiceCommand(command) {
+            voiceCommands.unshift({
+                command: command,
+                timestamp: new Date().toLocaleTimeString()
+            });
+            
+            // Keep only last 10 commands
+            if (voiceCommands.length > 10) {
+                voiceCommands.pop();
+            }
+            
+            // Update UI
+            const list = document.getElementById('voiceCommandsList');
+            list.innerHTML = '';
+            voiceCommands.forEach((item, index) => {
+                const div = document.createElement('div');
+                div.style.cssText = 'padding: 8px; margin: 5px 0; background: white; border-radius: 5px; border-left: 3px solid #667eea;';
+                div.innerHTML = `<strong>${item.timestamp}</strong>: "${item.command}"`;
+                list.appendChild(div);
+            });
+        }
+
+        function processVoiceCommand(command) {
+            // NOTE: This function is for local UI control only
+            // The actual voice command will be processed by the agent via LiveKit STT
+            // We only handle local UI actions here (like starting/pausing session)
+            
+            const lowerCommand = command.toLowerCase();
+            
+            // Check for session control commands (local UI only)
+            if (lowerCommand.includes('start') && (lowerCommand.includes('run') || lowerCommand.includes('session'))) {
+                log('Voice command: Starting session (local UI)', 'success');
+                if (!sessionActive) {
+                    startSession();
+                } else {
+                    log('Session already active', 'warning');
+                }
+            } else if (lowerCommand.includes('pause') && (lowerCommand.includes('session') || lowerCommand.includes('run'))) {
+                log('Voice command: Pausing session (local UI)', 'success');
+                if (sessionActive) {
+                    pauseSession();
+                } else {
+                    log('No active session to pause', 'warning');
+                }
+            } else if (lowerCommand.includes('resume') && (lowerCommand.includes('session') || lowerCommand.includes('run'))) {
+                log('Voice command: Resuming session (local UI)', 'success');
+                if (sessionActive) {
+                    resumeSession();
+                } else {
+                    log('No paused session to resume', 'warning');
+                }
+            } else if ((lowerCommand.includes('stop') || lowerCommand.includes('end')) && (lowerCommand.includes('session') || lowerCommand.includes('run'))) {
+                log('Voice command: Stopping session (local UI)', 'success');
+                if (sessionActive) {
+                    stopSession();
+                } else {
+                    log('No active session to stop', 'warning');
+                }
+            } else {
+                // For other commands, just log - the agent will process via STT
+                log(`Voice command "${command}" will be processed by agent via STT`, 'info');
+                // Don't send via data channel - let microphone handle it
+            }
+        }
+
+        function sendVoiceCommandToAgent(command) {
+            // IMPORTANT: Don't send voice commands via data channel
+            // The microphone is already capturing audio and LiveKit's STT will process it
+            // Sending via data channel can cause disconnections and conflicts
+            
+            log(`Voice command recognized: "${command}"`, 'info');
+            log(`💡 This command will be processed by the agent via microphone/STT (no data channel needed)`, 'info');
+            
+            // The voice command is already being captured by the microphone
+            // and will be sent to the agent via LiveKit's audio stream and STT
+            // No need to send it again via data channel
+        }
+
+        // Test audio playback
+        function testAudioPlayback() {
+            if (!agentAudioElement) {
+                log('No agent audio element created yet. Waiting for agent to connect...', 'warning');
+                return;
+            }
+            
+            log('Testing audio playback...', 'info');
+            log(`Audio element state: ${agentAudioElement.readyState}`, 'info');
+            log(`Audio element srcObject: ${agentAudioElement.srcObject ? 'Set' : 'Not set'}`, 'info');
+            log(`Audio element muted: ${agentAudioElement.muted}`, 'info');
+            log(`Audio element volume: ${agentAudioElement.volume}`, 'info');
+            
+            if (agentAudioElement.srcObject) {
+                const tracks = agentAudioElement.srcObject.getTracks();
+                log(`Audio tracks in stream: ${tracks.length}`, 'info');
+                tracks.forEach((track, index) => {
+                    log(`Track ${index}: kind=${track.kind}, enabled=${track.enabled}, muted=${track.muted}, readyState=${track.readyState}`, 'info');
+                });
+            }
+            
+            // Try to play
+            agentAudioElement.play().then(() => {
+                log('✅ Audio playback test successful', 'success');
+            }).catch(err => {
+                log(`❌ Audio playback test failed: ${err.message}`, 'error');
+                console.error('Audio play error:', err);
+            });
+        }
+        
+        // Update button states to include voice buttons
+        function updateButtons() {
+            document.getElementById('connectBtn').disabled = isConnected;
+            document.getElementById('disconnectBtn').disabled = !isConnected;
+            document.getElementById('startBtn').disabled = !isConnected || sessionActive;
+            document.getElementById('pauseBtn').disabled = !isConnected || !sessionActive;
+            document.getElementById('resumeBtn').disabled = !isConnected || sessionActive;
+            document.getElementById('stopBtn').disabled = !isConnected || !sessionActive;
+            document.getElementById('simulateBtn').disabled = !isConnected || !sessionActive;
+            
+            // Voice recognition buttons
+            document.getElementById('startVoiceBtn').disabled = !isConnected || isListening;
+            document.getElementById('stopVoiceBtn').disabled = !isListening;
+            document.getElementById('testAudioBtn').disabled = !isConnected;
+        }
+
+        // Initialize voice recognition on page load
+        function initializeVoiceOnLoad() {
+            if (initializeVoiceRecognition()) {
+                log('Voice recognition initialized', 'success');
+            } else {
+                log('Voice recognition not available', 'warning');
+            }
+        }
+
+        // Wait for LiveKit SDK to load
+        function waitForLiveKitSDK(maxAttempts = 50, interval = 100) {
+            return new Promise((resolve) => {
+                let attempts = 0;
+                const checkSDK = setInterval(() => {
+                    attempts++;
+                    // Check multiple possible global names
+                    if (typeof LiveKitClient !== 'undefined' || 
+                        typeof livekit !== 'undefined' || 
+                        typeof window.LiveKit !== 'undefined' ||
+                        typeof window.livekit !== 'undefined') {
+                        clearInterval(checkSDK);
+                        log('LiveKit SDK detected', 'success');
+                        resolve();
+                    } else if (attempts >= maxAttempts) {
+                        clearInterval(checkSDK);
+                        log('LiveKit SDK not found after waiting. Connection may still work if SDK loads later.', 'warning');
+                        resolve(); // Don't reject, let it try anyway
+                    }
+                }, interval);
+            });
+        }
+
+        // Initialize
+        updateButtons();
+        initializeVoiceOnLoad();
+        
+        // Wait for SDK to load before logging initialization
+        waitForLiveKitSDK().then(() => {
+            log('PAX Coaching Test Frontend initialized', 'success');
+        }).catch(() => {
+            log('PAX Coaching Test Frontend initialized (SDK check failed)', 'warning');
+        });
+    </script>
+</body>
+</html>
+apps-fileview.texmex_20251211.00_p1
+frontend_test_coaching.html
+Displaying frontend_test_coaching.html.

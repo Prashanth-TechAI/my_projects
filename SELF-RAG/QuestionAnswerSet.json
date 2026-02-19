@@ -1,0 +1,64 @@
+{
+  "Civil Litigation Questions": [
+    {
+      "Question": "What is the standard of proof in a federal civil litigation case?",
+      "Answer": "In federal civil cases, the plaintiff must prove their claims by a preponderance of the evidence, meaning it is more likely than not that the facts are as the plaintiff alleges."
+    },
+    {
+      "Question": "When is summary judgment appropriate in a civil lawsuit?",
+      "Answer": "Summary judgment is appropriate when there is no genuine dispute as to any material fact and the moving party is entitled to judgment as a matter of law under Rule 56 of the Federal Rules of Civil Procedure."
+    },
+    {
+      "Question": "What constitutes personal jurisdiction over a defendant?",
+      "Answer": "A court has personal jurisdiction when the defendant has sufficient minimum contacts with the forum state such that exercising jurisdiction would not offend traditional notions of fair play and substantial justice (International Shoe Co. v. Washington)."
+    },
+    {
+      "Question": "What are the main stages of discovery in civil litigation?",
+      "Answer": "The primary discovery tools are interrogatories, requests for production of documents, depositions, and requests for admissions, all governed by Rule 26–37 of the Federal Rules of Civil Procedure."
+    },
+    {
+      "Question": "On what grounds can a party appeal a final judgment in federal court?",
+      "Answer": "A party may appeal a final judgment on errors of law, lack of jurisdiction, or procedural irregularities. Most appeals go to the U.S. Court of Appeals within 30 days of entry of judgment (28 U.S.C. § 2107)."
+    },
+    {
+      "Question": "What is the \"fraudulent concealment\" exception to the statute of limitations?",
+      "Answer": "Under Illinois law, if a defendant fraudulently conceals the cause of action from the plaintiff’s knowledge, the statute of limitations does not begin to run until the plaintiff discovers the cause of action, and in no event more than five years after discovery :contentReference[oaicite:10]{index=10}."
+    },
+    {
+      "Question": "What standard does an appellate court apply when reviewing a trial court’s discretionary decision?",
+      "Answer": "An appellate court will set aside a trial court’s exercise of discretion only if it was arbitrary—i.e., no reasonable person could have taken the view adopted by the trial court :contentReference[oaicite:11]{index=11}."
+    },
+    {
+      "Question": "What are the grounds for a voluntary dismissal under Rule41(a) of the Federal Rules of Civil Procedure?",
+      "Answer": "A plaintiff may dismiss an action without prejudice by notice under Rule41(a)(1) before the opposing party serves an answer or motion for summary judgment; after that point, dismissal may only occur by court order under Rule 41(a)(2), and the court’s denial of such a motion will be reversed only for an abuse of discretion :contentReference[oaicite:12]{index=12}."
+    },
+    {
+      "Question": "What does 18U.S.C.§7(3) cover in terms of the United States’ special territorial jurisdiction?",
+      "Answer": "Section7(3) grants special maritime and territorial jurisdiction to places reserved or acquired for U.S. use and under its exclusive or concurrent jurisdiction, including embassies abroad acquired by consent of the host nation :contentReference[oaicite:13]{index=13}."
+    },
+    {
+      "Question": "How is venue determined for crimes committed outside any district under 18U.S.C.§3238?",
+      "Answer": "Venue lies in the U.S. district where the offender is arrested or first brought, reflecting Congress’s intent that ‘first brought’ be interpreted as where the offender is first restrained of liberty in connection with the offense :contentReference[oaicite:14]{index=14}."
+    },
+    {
+      "Question": "What must a court do when it appears it lacks subject‑matter jurisdiction under Rule12(h)(3)?",
+      "Answer": "Whenever it appears, by suggestion of the parties or otherwise, that the court lacks jurisdiction of the subject matter, the court must dismiss the action :contentReference[oaicite:15]{index=15}."
+    },
+    {
+      "Question": "What does 5U.S.C.§8102(a) provide regarding compensation for federal employees?",
+      "Answer": "The United States shall pay compensation for disability or death of an employee resulting from personal injury sustained in the performance of duty, unless caused by willful misconduct, intentional self‑harm, or intoxication :contentReference[oaicite:16]{index=16}."
+    },
+    {
+      "Question": "What are the predominance and superiority requirements for class actions under Rule23(b)(3)?",
+      "Answer": "A class action may be maintained if questions of law or fact common to class members predominate over individual issues and if a class action is superior to other available methods for fair and efficient adjudication :contentReference[oaicite:17]{index=17}."
+    },
+    {
+      "Question": "Under the Federal Employees’ Compensation Act (FECA), when must a court stay proceedings?",
+      "Answer": "If the FECA issue is raised, the district court must stay any action pending completion of the administrative claim process under FECA before proceeding to final adjudication :contentReference[oaicite:18]{index=18}."
+    },
+    {
+      "Question": "What showing must a movant make under Rule60(b) to obtain relief from a judgment?",
+      "Answer": "A movant must show facts which, if established, might reasonably be said to be a basis for recovery—mere allegations of a meritorious defense are insufficient; there must be more than vague or insubstantial claims :contentReference[oaicite:19]{index=19}."
+    }
+  ]
+}

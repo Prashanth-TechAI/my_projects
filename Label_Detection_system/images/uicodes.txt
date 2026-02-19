@@ -1,0 +1,2138 @@
+secret_key.py:
+
+import os
+import json 
+import botocore
+import botocore.session
+from aws_secretsmanager_caching import SecretCache, SecretCacheConfig
+from config import SECRET_NAME,AWS_REGION_NAME
+
+class AwsSecretManager:
+    def __init__(self):
+        self.session = botocore.session.get_session()
+        self.SECRET_NAME = SECRET_NAME
+        self.AWS_REGION_NAME = AWS_REGION_NAME
+        self.client = self.session.create_client(
+            service_name="secretsmanager", region_name=self.AWS_REGION_NAME
+        )
+
+    def get_secrets(self)->bool:
+        try:
+            cache_config = SecretCacheConfig()
+            cache = SecretCache(config=cache_config, client=self.client)
+            secret = cache.get_secret_string(self.SECRET_NAME)
+            secret = json.loads(secret)
+            if secret:
+                for key, val in secret.items():
+                    os.environ[key] = val
+        except Exception as e:
+            return False
+        return True
+
+.................................................................
+
+config.py:
+
+SECRET_NAME=""
+AWS_REGION_NAME=""
+
+......................................................................
+
+app.py:
+
+import os
+import cv2
+import time
+import uuid
+import boto3
+import numpy as np
+import uvicorn
+import logging
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Query
+from fastapi.responses import JSONResponse
+from secret_key import AwsSecretManager
+from text_process import SmartTextEnhancer
+from aws_textract import extract_product_label_text, format_product_label_output, get_ocr_status, OCRMode, OCRMode as AWS_OCRMode
+
+from label_extract import run_llm_parse
+from aliasbuster import detect_seed_oils
+
+logging.basicConfig(level=logging.INFO, format="ts=%(asctime)s level=%(levelname)s msg=%(message)s")
+log = logging.getLogger("label-detection")
+
+secret_key_obj = AwsSecretManager()
+is_secret = secret_key_obj.get_secrets()
+log.info(f"is_secret={is_secret}")
+
+app = FastAPI(title="Label Detection API")
+
+S3_BUCKET = os.getenv("S3_BUCKET")
+S3_PREFIX = (os.getenv("S3_PREFIX") or "").strip("/")
+_s3 = boto3.client("s3")
+
+ALLOWED_CT = {"image/jpeg", "image/png", "image/tiff", "image/bmp"}
+MAX_BYTES = 12 * 1024 * 1024
+MAX_SIDE = 2500
+
+def _get_ingredients_list(parsed_obj):
+    if not isinstance(parsed_obj, dict):
+        return None
+    for k in ("INGREDIENTS", "ingredients", "ingredients_section"):
+        v = parsed_obj.get(k)
+        if isinstance(v, list):
+            return [str(x).strip() for x in v if str(x).strip()]
+        if isinstance(v, str) and v.strip():
+            parts = [p.strip() for p in v.split(",") if p.strip()]
+            return parts or None
+    return None
+
+def _make_s3_key(filename: str) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "jpg"
+    base = f"{S3_PREFIX}/uploads" if S3_PREFIX else "uploads"
+    return f"{base}/{uuid.uuid4()}.{ext}"
+
+def _parse_ocr_mode(mode_param: str) -> AWS_OCRMode:
+    if not mode_param:
+        return AWS_OCRMode.AUTO
+
+    m = mode_param.lower().strip()
+    if m in ["auto", "automatic"]:
+        return AWS_OCRMode.AUTO
+    if m in ["aws", "textract", "aws_textract"]:
+        return AWS_OCRMode.AWS_TEXTRACT
+    if m in ["doctr", "local"]:
+        return AWS_OCRMode.DOCTR
+    if m in ["paddle", "paddleocr", "ppocr"]:
+        # if the running aws_textract doesn't have PADDLEOCR yet, fall back safely
+        return getattr(AWS_OCRMode, "PADDLEOCR", AWS_OCRMode.DOCTR)
+
+    log.warning(f"Invalid OCR mode '{mode_param}', defaulting to AUTO")
+    return AWS_OCRMode.AUTO
+    
+@app.middleware("http")
+async def request_logger(request: Request, call_next):
+    req_id = f"ld-{uuid.uuid4().hex[:12]}"
+    start = time.time()
+    try:
+        response = await call_next(request)
+        dur_ms = int((time.time() - start) * 1000)
+        log.info(f"req_id={req_id} method={request.method} path={request.url.path} status={response.status_code} dur_ms={dur_ms}")
+        response.headers["X-Request-ID"] = req_id
+        return response
+    except Exception as e:
+        dur_ms = int((time.time() - start) * 1000)
+        log.exception(f"req_id={req_id} method={request.method} path={request.url.path} unhandled_exc={type(e).__name__} dur_ms={dur_ms}")
+        raise
+
+@app.post("/label-detection")
+async def ocr(
+    file: UploadFile = File(...),
+    ocr_mode: str = Query("auto", description="OCR mode: 'auto', 'aws_textract', or 'doctr', 'paddleocr'")
+):
+
+    if file.content_type not in ALLOWED_CT:
+        raise HTTPException(status_code=415, detail="Upload PNG/JPEG/TIFF/BMP")
+    
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file")
+    if len(data) > MAX_BYTES:
+        raise HTTPException(status_code=413, detail="File too large")
+    
+    selected_ocr_mode = _parse_ocr_mode(ocr_mode)
+    log.info(f"ocr_mode_selected={selected_ocr_mode.value}")
+    
+    # s3_key = None
+    # if S3_BUCKET:
+    #     try:
+    #         s3_key = _make_s3_key(file.filename or "upload.jpg")
+    #         _s3.put_object(Bucket=S3_BUCKET, Key=s3_key, Body=data, ContentType=file.content_type or "application/octet-stream")
+    #         log.info(f"s3_put_ok=1 key={s3_key} bytes={len(data)} ct={file.content_type}")
+    #     except Exception as e:
+    #         log.exception(f"s3_put_ok=0 err={type(e).__name__}")
+    #         raise HTTPException(status_code=502, detail="S3 upload failed")
+    
+    try:
+        nparr = np.frombuffer(data, np.uint8)
+        img = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise HTTPException(status_code=400, detail="Invalid image file")
+        
+        if len(img.shape) == 3 and img.shape[2] == 4:
+            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        elif len(img.shape) == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        
+        h, w = img.shape[:2]
+        if max(h, w) > MAX_SIDE:
+            scale = MAX_SIDE / float(max(h, w))
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        
+        enhancer = SmartTextEnhancer()
+        t0 = time.time()
+        processed_img = enhancer.enhance_text(img)
+        t1 = time.time()
+        
+        try:
+            extracted_text = extract_product_label_text(processed_img, ocr_mode=selected_ocr_mode)
+            ocr_success = True
+            ocr_error = None
+        except Exception as e:
+            log.error(f"ocr_mode={selected_ocr_mode.value} failed: {e}")
+            ocr_success = False
+            ocr_error = str(e)
+            
+            if selected_ocr_mode != OCRMode.AUTO:
+                raise HTTPException(
+                    status_code=422, 
+                    detail=f"OCR mode '{selected_ocr_mode.value}' failed: {ocr_error}"
+                )
+            
+            raise HTTPException(status_code=500, detail="All OCR methods failed")
+        
+        t2 = time.time()
+        formatted_text = format_product_label_output(extracted_text)
+        t3 = time.time()
+        
+        sections_found = []
+        if formatted_text and "No text detected" not in formatted_text:
+            up = formatted_text.upper()
+            if "INGREDIENT" in up:
+                sections_found.append("Ingredients List")
+            if any(t in up for t in ["NUTRITION", "PROTEIN", "VITAMIN", "CALCIUM"]):
+                sections_found.append("Nutritional Information")
+            if "CONTAIN" in up:
+                sections_found.append("Allergen Information")
+            if any(t in up for t in ["SERVING", "PORTION"]):
+                sections_found.append("Serving Information")
+        
+        try:
+            parsed = run_llm_parse(formatted_text or "")
+        except Exception as e:
+            log.warning(f"llm_parse_failed={type(e).__name__}: {e}")
+            parsed = {"INGREDIENTS": [], "NUTRITION_FACTS": [], "SERVING_SIZE": []}
+        t4 = time.time()
+        
+        ing_list = _get_ingredients_list(parsed)
+        hits = detect_seed_oils(formatted_text or "", ing_list)
+        seed_oil_names = sorted({h.get("canonical") for h in hits if h.get("canonical")})
+        if not seed_oil_names:
+            seed_oil_names = ["No seed oils present in this product label."]
+        
+        t5 = time.time()
+        
+        log.info(
+            f"pipeline_ok=1 ocr_mode={selected_ocr_mode.value} enh_ms={int((t1-t0)*1000)} "
+            f"ocr_ms={int((t2-t1)*1000)} fmt_ms={int((t3-t2)*1000)} "
+            f"llm_ms={int((t4-t3)*1000)} rules_ms={int((t5-t4)*1000)} "
+            f"sections={len(sections_found)} oils={len(seed_oil_names)}"
+        )
+        
+        response_data = {
+        #   "extracted_text": formatted_text,
+        #   "sections_detected": sections_found,
+        #   "parsed": parsed,
+            "seed_oils": seed_oil_names,
+            "ocr_mode_used": selected_ocr_mode.value,
+            # "processing_success": ocr_success
+        }
+        
+        return JSONResponse(content=response_data)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.exception(f"pipeline_ok=0 err={type(e).__name__}")
+        raise HTTPException(status_code=500, detail="OCR processing failed")
+
+@app.on_event("startup")
+def warmup():
+    try:
+        from aws_textract import get_ocr_status, extract_product_label_text, OCRMode
+        import numpy as np
+        dummy = np.ones((2,2,3), dtype=np.uint8) * 255
+        extract_product_label_text(dummy, ocr_mode=OCRMode.DOCTR)
+        log.info("warmup_doctr=ok status=%s", get_ocr_status())
+    except Exception as e:
+        log.warning(f"warmup_doctr=fail reason={type(e).__name__} msg={e}")
+
+@app.get("/health")
+def health():
+    try:
+        return {"ok": True, "ocr": get_ocr_status()}
+    except Exception:
+        return {"ok": True, "ocr": {"error": "unavailable"}}
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+...........................................................................................
+
+aws_textract.py:
+
+import os
+import sys
+import time
+import logging
+from typing import Optional, List, Dict, Any
+from enum import Enum
+import cv2
+import numpy as np
+import torch
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+from botocore.config import Config
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from dotenv import load_dotenv
+from doctr.io import DocumentFile
+from doctr.models import ocr_predictor
+from paddleocr import PaddleOCR
+import warnings
+warnings.filterwarnings("ignore")
+
+load_dotenv()
+
+class OCRMode(Enum):
+    AUTO = "auto"
+    AWS_TEXTRACT = "aws_textract"
+    DOCTR = "doctr"
+    PADDLEOCR = "paddleocr"
+
+class ProductionFormatter(logging.Formatter):
+    def format(self, record):
+        log_format = "%(asctime)s | %(levelname)-8s | %(name)s | %(funcName)s:%(lineno)d | %(message)s"
+        formatter = logging.Formatter(log_format, datefmt="%Y-%m-%d %H:%M:%S")
+        return formatter.format(record)
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(ProductionFormatter())
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+DET_ARCH = "db_resnet50"
+RECO_ARCH = "parseq"
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+TEXTRACT_TIMEOUT = 30
+DOCTR_TIMEOUT = 60
+PADDLEOCR_TIMEOUT = 60
+MIN_CONFIDENCE_THRESHOLD = 50.0
+TEXTRACT_SYNC_MAX_BYTES = 5 * 1024 * 1024
+
+TEXTRACT_FAILURE_THRESHOLD = 3
+TEXTRACT_RESET_TIMEOUT = 300
+
+OCR_CORRECTIONS = {
+    "Proteln": "Protein", "Protem": "Protein", "Protien": "Protein", "Breost": "Breast",
+    "Vitarnin": "Vitamin", "Vltamin": "Vitamin", "Vitanin": "Vitamin",
+    "Calclum": "Calcium", "Caldum": "Calcium",
+    "Sodlum": "Sodium", "Sodrum": "Sodium",
+    "Potasslum": "Potassium", "Potasium": "Potassium",
+    "CONCENTRATC": "CONCENTRATE", "CONCENIRATE": "CONCENTRATE",
+    "INGREDLENTS": "INGREDIENTS", "INGRECIENTS": "INGREDIENTS",
+    "ARTLFTCIAL": "ARTIFICIAL", "ARTLFLCLAL": "ARTIFICIAL",
+    "NATUREL": "NATURAL", "NAIURAL": "NATURAL",
+    "FLAVOUR": "FLAVOUR", "FLAVOUK": "FLAVOUR",
+    "mg/dl": "mg", "g/dl": "g", "ml/dl": "ml",
+    "%DV": "% DV", "%dv": "% DV",
+    "CONTALNS": "CONTAINS", "CONTAINE": "CONTAINS",
+    "FRLTERED": "FILTERED", "FTLTERED": "FILTERED",
+    "WATEQ": "WATER", "WATEP": "WATER",
+    "JUILE": "JUICE", "JULCE": "JUICE",
+    "(%SL)": "(75%)", "\"": "", "..": ":", "OUR INGREDIENTS..": "INGREDIENTS:",
+}
+
+def _ensure_rgb_uint8(img: np.ndarray) -> np.ndarray:
+    if img is None:
+        raise ValueError("img is None")
+    if img.ndim == 2:
+        rgb = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+    elif img.shape[2] == 3:
+        rgb = img
+    else:
+        raise ValueError("Unsupported image shape for OCR")
+    if rgb.dtype != np.uint8:
+        rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(rgb)
+
+def _encode_png(img_rgb: np.ndarray) -> Optional[bytes]:
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR))
+    return buf.tobytes() if ok else None
+
+def _encode_jpeg_under_limit(img_rgb: np.ndarray, target_bytes: int = TEXTRACT_SYNC_MAX_BYTES) -> Optional[bytes]:
+    h, w = img_rgb.shape[:2]
+    quality_list = [85, 75, 65, 55, 45, 35, 25]
+    scale_factors = [0.8, 0.65, 0.5, 0.4, 0.3]
+
+    for s in scale_factors:
+        new_w, new_h = max(64, int(w * s)), max(64, int(h * s))
+        resized = cv2.resize(img_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        bgr = cv2.cvtColor(resized, cv2.COLOR_RGB2BGR)
+        for q in quality_list:
+            ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+            if not ok:
+                continue
+            data = buf.tobytes()
+            if len(data) <= target_bytes:
+                logger.info(f"Image compressed | Scale: {s:.2f} | Quality: {q} | Size: {len(data)} bytes")
+                return data
+    return None
+
+class CircuitBreaker:
+    def __init__(self, failure_threshold: int, reset_timeout: int):
+        self.failure_threshold = failure_threshold
+        self.reset_timeout = reset_timeout
+        self.failure_count = 0
+        self.last_failure_time = None
+        self.state = "CLOSED"
+
+    def call(self, func, *args, **kwargs):
+        if self.state == "OPEN":
+            if time.time() - self.last_failure_time > self.reset_timeout:
+                self.state = "HALF_OPEN"
+                logger.info("Circuit breaker moving to HALF_OPEN state")
+            else:
+                logger.warning("Circuit breaker is OPEN | Skipping AWS Textract")
+                return None
+
+        try:
+            result = func(*args, **kwargs)
+            if self.state == "HALF_OPEN":
+                self.state = "CLOSED"
+                self.failure_count = 0
+                logger.info("Circuit breaker reset to CLOSED state")
+            return result
+        except Exception as e:
+            self.failure_count += 1
+            self.last_failure_time = time.time()
+            
+            if self.failure_count >= self.failure_threshold:
+                self.state = "OPEN"
+                logger.error(f"Circuit breaker opened after {self.failure_count} failures")
+            
+            raise e
+
+def _sort_blocks_by_position(blocks):
+    """Sort blocks by Y position first, then by X position for same row"""
+    sorted_blocks = []
+    
+    for block in blocks:
+        y_pos = 0
+        x_pos = 0
+        
+        if 'Geometry' in block:
+            bbox = block['Geometry'].get('BoundingBox', {})
+            y_pos = bbox.get('Top', 0)
+            x_pos = bbox.get('Left', 0)
+        
+        sorted_blocks.append({
+            'block': block,
+            'y_pos': y_pos,
+            'x_pos': x_pos
+        })
+    
+    sorted_blocks.sort(key=lambda x: (round(x['y_pos'] * 100), x['x_pos']))
+    return [item['block'] for item in sorted_blocks]
+
+def _merge_fragmented_lines(lines: List[str]) -> List[str]:
+    if not lines:
+        return lines
+    
+    merged = []
+    current_line = ""
+    
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        is_continuation = (
+            line and 
+            line[0].islower() or
+            current_line.endswith(',') or
+            current_line.endswith('(') or
+            line.startswith(')')
+        )
+        
+        if current_line and not is_continuation:
+            merged.append(current_line)
+            current_line = line
+        else:
+            if current_line:
+                if not current_line.endswith('(') and not line.startswith(')'):
+                    current_line += " "
+                current_line += line
+            else:
+                current_line = line
+    
+    if current_line:
+        merged.append(current_line)
+    
+    return merged
+
+def _post_process_doctr_text(raw_text: str) -> str:
+    """Post-process DocTR output to fix common issues"""
+    if not raw_text:
+        return raw_text
+    
+    lines = raw_text.split('\n')
+    processed_lines = []
+    
+    for line in lines:
+        for wrong, correct in OCR_CORRECTIONS.items():
+            if wrong in line:
+                line = line.replace(wrong, correct)
+        
+        line = " ".join(line.split())
+        
+        if line:
+            processed_lines.append(line)
+    
+    merged_lines = _merge_fragmented_lines(processed_lines)
+    
+    return "\n".join(merged_lines)
+
+def _post_process_paddleocr_text(raw_text: str) -> str:
+    """Post-process PaddleOCR output to fix common issues"""
+    if not raw_text:
+        return raw_text
+    
+    lines = raw_text.split('\n')
+    processed_lines = []
+    
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        # Apply OCR corrections
+        for wrong, correct in OCR_CORRECTIONS.items():
+            if wrong in line:
+                line = line.replace(wrong, correct)
+        
+        # Normalize whitespace
+        line = " ".join(line.split())
+        
+        if line:
+            processed_lines.append(line)
+    
+    # Merge fragmented lines
+    merged_lines = _merge_fragmented_lines(processed_lines)
+    
+    return "\n".join(merged_lines)
+
+class OCRProcessor:
+    def __init__(self):
+        self.textract_client = None
+        self.textract_available = False
+        self.doctr_predictor = None
+        self.paddleocr_model = None  # Add this line
+
+        self.circuit_breaker = CircuitBreaker(TEXTRACT_FAILURE_THRESHOLD, TEXTRACT_RESET_TIMEOUT)
+
+        self.region = os.getenv("AWS_DEFAULT_REGION") or os.getenv("AWS_REGION") or "us-east-1"
+        self._init_aws_textract()
+
+    def _init_aws_textract(self):
+        try:
+            aws_access_key = os.getenv("AWS_ACCESS_KEY_ID")
+            aws_secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+            aws_session_token = os.getenv("AWS_SESSION_TOKEN")
+
+            if not aws_access_key or not aws_secret_key:
+                logger.error("AWS Textract initialization failed | Missing AWS credentials in environment variables")
+                self.textract_available = False
+                self.textract_client = None
+                return
+
+            boto3_config = Config(
+                region_name=self.region,
+                retries={'max_attempts': 2, 'mode': 'adaptive'},
+                max_pool_connections=10,
+                connect_timeout=10,
+                read_timeout=TEXTRACT_TIMEOUT
+            )
+
+            session_config: Dict[str, str] = {
+                "aws_access_key_id": aws_access_key,
+                "aws_secret_access_key": aws_secret_key,
+            }
+            if aws_session_token:
+                session_config["aws_session_token"] = aws_session_token
+
+            self.textract_client = boto3.client("textract", config=boto3_config, **session_config)
+            logger.info(f"AWS Textract client initialized successfully | Region: {self.region}")
+            self.textract_available = True
+            
+        except (NoCredentialsError, BotoCoreError) as e:
+            logger.error(f"AWS Textract initialization failed | Credential error: {e}")
+            self.textract_available = False
+            self.textract_client = None
+        except Exception as e:
+            logger.error(f"AWS Textract initialization failed | Unexpected error: {e}")
+            self.textract_available = False
+            self.textract_client = None
+
+    def _textract_detect_text(self, image_bytes: bytes):
+        """Internal method for actual Textract API call"""
+        return self.textract_client.detect_document_text(
+            Document={"Bytes": image_bytes}
+        )
+
+    def extract_text_textract(self, image_bytes: bytes) -> Optional[str]:
+        if not self.textract_available or not self.textract_client:
+            logger.warning("AWS Textract unavailable | Client not initialized")
+            return None
+        if not image_bytes:
+            logger.warning("AWS Textract failed | Empty image bytes provided")
+            return None
+        if len(image_bytes) > TEXTRACT_SYNC_MAX_BYTES:
+            logger.warning(f"AWS Textract failed | Image size {len(image_bytes)} bytes exceeds {TEXTRACT_SYNC_MAX_BYTES} bytes limit")
+            return None
+
+        try:
+            logger.info(f"Starting AWS Textract OCR | Image size: {len(image_bytes)} bytes")
+            start = time.perf_counter()
+
+            response = self.circuit_breaker.call(
+                lambda: self._textract_detect_text(image_bytes)
+            )
+            
+            if response is None:
+                return None
+
+            blocks = response.get("Blocks", [])
+            sorted_blocks = _sort_blocks_by_position(blocks)
+
+            lines: List[str] = []
+            confs: List[float] = []
+
+            for block in sorted_blocks:
+                if block.get("BlockType") == "LINE":
+                    text = (block.get("Text") or "").strip()
+                    conf = float(block.get("Confidence") or 0)
+                    if text and conf >= MIN_CONFIDENCE_THRESHOLD:
+                        lines.append(self._clean_text_fast(text))
+                        confs.append(conf)
+
+            if not lines:
+                logger.warning("AWS Textract failed | No valid text extracted above confidence threshold")
+                return None
+
+            elapsed = time.perf_counter() - start
+            avg_conf = (sum(confs) / len(confs)) if confs else 0.0
+            logger.info(
+                f"AWS Textract completed successfully | Lines: {len(lines)} | "
+                f"Confidence: {avg_conf:.1f}% | Duration: {elapsed:.2f}s"
+            )
+            return "\n".join(lines)
+
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "")
+            error_message = e.response.get("Error", {}).get("Message", "")
+            if error_code == "ThrottlingException":
+                logger.error(f"AWS Textract failed | Rate limit exceeded: {error_message}")
+            elif error_code == "InvalidImageFormatException":
+                logger.error(f"AWS Textract failed | Invalid image format: {error_message}")
+            elif error_code == "AccessDeniedException":
+                logger.error(f"AWS Textract failed | Access denied - check IAM permissions: {error_message}")
+            elif error_code == "ProvisionedThroughputExceededException":
+                logger.error(f"AWS Textract failed | Provisioned throughput exceeded: {error_message}")
+            else:
+                logger.error(f"AWS Textract failed | AWS error {error_code}: {error_message}")
+            return None
+        except Exception as e:
+            logger.error(f"AWS Textract failed | Unexpected error: {e}")
+            return None
+
+    def _get_doctr_predictor(self):
+        if self.doctr_predictor is None:
+            try:
+                logger.info("Loading DocTR predictor")
+                start = time.perf_counter()
+                self.doctr_predictor = ocr_predictor(
+                    det_arch=DET_ARCH,
+                    reco_arch=RECO_ARCH,
+                    pretrained=True,
+                    assume_straight_pages=False,
+                    straighten_pages=True,
+                    preserve_aspect_ratio=True,
+                    symmetric_pad=True,
+                ).to(DEVICE)
+                elapsed = time.perf_counter() - start
+                logger.info(f"DocTR predictor loaded successfully | Duration: {elapsed:.2f}s")
+            except Exception as e:
+                logger.error(f"DocTR predictor loading failed | Error: {e}")
+                raise RuntimeError(f"Failed to load DocTR predictor: {e}")
+        return self.doctr_predictor
+
+    def extract_text_doctr(self, img: np.ndarray) -> str:
+        logger.info("Starting DocTR OCR")
+        start = time.perf_counter()
+        try:
+            rgb = _ensure_rgb_uint8(img)
+
+            try:
+                doc = DocumentFile.from_images([rgb])
+            except Exception:
+                png_bytes = _encode_png(rgb)
+                if not png_bytes:
+                    raise RuntimeError("Failed to encode image for DocTR")
+                doc = DocumentFile.from_images([png_bytes])
+
+            predictor = self._get_doctr_predictor()
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(predictor, doc)
+                try:
+                    result = future.result(timeout=DOCTR_TIMEOUT)
+                except TimeoutError:
+                    raise RuntimeError(f"DocTR timeout after {DOCTR_TIMEOUT}s")
+
+            all_elements = []
+            
+            for page in result.pages:
+                for block in page.blocks:
+                    block_bbox = block.geometry
+                    block_y = (block_bbox[0][1] + block_bbox[1][1]) / 2
+                    
+                    for line in block.lines:
+                        line_bbox = line.geometry
+                        line_y = (line_bbox[0][1] + line_bbox[1][1]) / 2
+                        line_x = line_bbox[0][0]
+                        
+                        words = []
+                        for w in line.words:
+                            word_text = w.value.strip()
+                            if (word_text and 
+                                not (len(word_text) == 1 and word_text.isalpha() and word_text.islower()) and
+                                len(word_text) > 0):
+                                words.append(word_text)
+                        
+                        if words:
+                            line_text = " ".join(words)
+                            all_elements.append({
+                                'text': line_text,
+                                'y': line_y,
+                                'x': line_x,
+                                'block_y': block_y
+                            })
+            
+            all_elements.sort(key=lambda x: (round(x['block_y'] * 1000), round(x['y'] * 1000), x['x']))
+            
+            text_lines = [elem['text'] for elem in all_elements]
+            raw_text = "\n".join(text_lines)
+            processed_text = _post_process_doctr_text(raw_text)
+
+            elapsed = time.perf_counter() - start
+            logger.info(f"DocTR completed successfully | Duration: {elapsed:.2f}s")
+            return processed_text
+
+        except Exception as e:
+            elapsed = time.perf_counter() - start
+            logger.error(f"DocTR processing failed | Duration: {elapsed:.2f}s | Error: {e}")
+            raise RuntimeError(f"DocTR processing failed: {e}")
+        
+    def _get_paddleocr_model(self):
+        if self.paddleocr_model is None:
+            logger.info("Loading PaddleOCR model")
+            start = time.perf_counter()
+            # v3.x: keep defaults for det/rec; enable textline orientation if you want
+            self.paddleocr_model = PaddleOCR(
+                lang="en",
+                use_textline_orientation=True,
+                # do not filter by score inside the lib; keep everything
+                text_rec_score_thresh=0.0
+            )
+            logger.info("PaddleOCR model loaded successfully | Duration: %.2fs",
+                        time.perf_counter() - start)
+        return self.paddleocr_model
+
+
+    def extract_text_paddleocr(self, img: np.ndarray) -> str:
+        logger.info("Starting PaddleOCR")
+        t0 = time.perf_counter()
+        try:
+            # Keep BGR for Paddle (cv2 default). If img is RGB, convert once here.
+            bgr = img
+            if bgr.ndim == 3 and bgr.shape[2] == 3:
+                # If your enhancer returns BGR already, you can skip this line.
+                pass
+
+            model = self._get_paddleocr_model()
+
+            # v3.x API: use predict()
+            with ThreadPoolExecutor(max_workers=1) as ex:
+                fut = ex.submit(model.predict, bgr)
+                result = fut.result(timeout=PADDLEOCR_TIMEOUT)
+
+            if not result:
+                logger.warning("PaddleOCR returned empty result")
+                return ""
+
+            text_lines, scores = [], []
+
+            first = result[0]
+
+            # --- Shape A: OCRResult with nested 'res' dict
+            if hasattr(first, "res") and isinstance(first.res, dict):
+                for page in result:
+                    res = page.res or {}
+                    rec_texts  = res.get("rec_texts")  or []
+                    rec_scores = res.get("rec_scores") or [None] * len(rec_texts)
+                    for t, s in zip(rec_texts, rec_scores):
+                        t = (t or "").strip()
+                        if t:
+                            text_lines.append(t)
+                            scores.append(float(s) if s is not None else 0.0)
+
+            # --- Shape B: OCRResult behaving like a Mapping (no .res)
+            elif hasattr(first, "get"):
+                for page in result:
+                    # page itself is mapping-like
+                    res_dict = page.get("res", page)  # prefer 'res' if present
+                    rec_texts  = res_dict.get("rec_texts")  or []
+                    rec_scores = res_dict.get("rec_scores") or [None] * len(rec_texts)
+                    for t, s in zip(rec_texts, rec_scores):
+                        t = (t or "").strip()
+                        if t:
+                            text_lines.append(t)
+                            scores.append(float(s) if s is not None else 0.0)
+
+            # --- Shape C: Legacy v2 list [[poly, (text, score)], ...]
+            elif isinstance(first, list):
+                for poly, ts in result[0]:
+                    if isinstance(ts, (tuple, list)) and len(ts) >= 2:
+                        t, s = ts[0], ts[1]
+                        t = (t or "").strip()
+                        if t:
+                            text_lines.append(t)
+                            scores.append(float(s) if s is not None else 0.0)
+
+            else:
+                logger.info("PaddleOCR unexpected type | type(result[0])=%s attrs=%s",
+                            type(first).__name__, dir(first))
+
+            if not text_lines:
+                logger.warning("PaddleOCR extracted 0 lines after parsing")
+                return ""
+
+            raw_text = "\n".join(text_lines)
+            logger.info("PaddleOCR raw lines=%d avg_conf=%.3f", len(text_lines),
+                        (sum(scores)/len(scores)) if scores else 0.0)
+
+            return _post_process_paddleocr_text(raw_text)
+
+        except TimeoutError:
+            raise RuntimeError(f"PaddleOCR timeout after {PADDLEOCR_TIMEOUT}s")
+        except Exception as e:
+            logger.error("PaddleOCR processing failed | Error: %s", e)
+            raise RuntimeError(f"PaddleOCR processing failed: {e}")
+        finally:
+            logger.info("PaddleOCR duration: %.2fs", time.perf_counter() - t0)
+
+
+
+    def _clean_text_fast(self, text: str) -> str:
+        if not text:
+            return ""
+        text = " ".join(text.split())
+        for wrong, correct in OCR_CORRECTIONS.items():
+            if wrong in text:
+                text = text.replace(wrong, correct)
+        return text
+
+    def extract_product_label_text(self, img: np.ndarray, image_bytes: Optional[bytes] = None, 
+                                 ocr_mode: OCRMode = OCRMode.AUTO) -> str:
+        try:
+            rgb = _ensure_rgb_uint8(img)
+            
+            if image_bytes is None and ocr_mode in [OCRMode.AUTO, OCRMode.AWS_TEXTRACT]:
+                image_bytes = _encode_jpeg_under_limit(rgb, target_bytes=2 * 1024 * 1024)
+                if not image_bytes:
+                    logger.warning("Image compression failed | Cannot use AWS Textract")
+
+            if ocr_mode == OCRMode.AWS_TEXTRACT:
+                return self._extract_textract_only(image_bytes, rgb)
+            elif ocr_mode == OCRMode.DOCTR:
+                return self._extract_doctr_only(rgb)
+            elif ocr_mode == OCRMode.PADDLEOCR:
+                return self._extract_paddleocr_only(rgb)
+            else:
+                return self._extract_auto_mode(image_bytes, rgb)
+
+        except Exception as e:
+            logger.error(f"All OCR methods failed | Error: {e}")
+            raise RuntimeError(f"OCR processing failed: {e}")
+
+    def _extract_textract_only(self, image_bytes: Optional[bytes], img: np.ndarray) -> str:
+        """Extract using only AWS Textract"""
+        if not self.textract_available or not self.textract_client:
+            raise RuntimeError("AWS Textract is not available. Check your AWS credentials and configuration.")
+        
+        if not image_bytes or len(image_bytes) > TEXTRACT_SYNC_MAX_BYTES:
+            raise RuntimeError(f"Image size exceeds Textract limit of {TEXTRACT_SYNC_MAX_BYTES} bytes or compression failed.")
+        
+        if self.circuit_breaker.state == "OPEN":
+            raise RuntimeError("AWS Textract circuit breaker is open. Too many recent failures.")
+        
+        tx_text = self.extract_text_textract(image_bytes)
+        if not tx_text or not tx_text.strip():
+            raise RuntimeError("AWS Textract failed to extract any text from the image.")
+        
+        logger.info("OCR completed successfully using AWS Textract (forced mode)")
+        return tx_text
+
+    def _extract_doctr_only(self, img: np.ndarray) -> str:
+        """Extract using only DocTR"""
+        dt_text = self.extract_text_doctr(img)
+        if not dt_text or not dt_text.strip():
+            raise RuntimeError("DocTR failed to extract any text from the image.")
+        
+        logger.info("OCR completed successfully using DocTR (forced mode)")
+        return dt_text
+    def _extract_paddleocr_only(self, img: np.ndarray) -> str:
+        """Extract using only PaddleOCR"""
+        paddle_text = self.extract_text_paddleocr(img)
+        if not paddle_text or not paddle_text.strip():
+            raise RuntimeError("PaddleOCR failed to extract any text from the image.")
+        
+        logger.info("OCR completed successfully using PaddleOCR (forced mode)")
+        return paddle_text
+
+    def _extract_auto_mode(self, image_bytes: Optional[bytes], img: np.ndarray) -> str:
+        if (self.textract_client and 
+            self.textract_available and 
+            image_bytes and 
+            len(image_bytes) <= TEXTRACT_SYNC_MAX_BYTES and
+            self.circuit_breaker.state != "OPEN"):
+            
+            tx_text = self.extract_text_textract(image_bytes)
+            if tx_text and tx_text.strip():
+                logger.info("OCR completed successfully using AWS Textract (auto mode)")
+                return tx_text
+            logger.info("AWS Textract returned empty result | Falling back to DocTR")
+        else:
+            logger.info(f"AWS Textract unavailable | Circuit breaker: {self.circuit_breaker.state} | Using DocTR fallback")
+
+        dt_text = self.extract_text_doctr(img)
+        logger.info("OCR completed successfully using DocTR fallback (auto mode)")
+        return dt_text
+
+    def get_ocr_status(self) -> Dict[str, Any]:
+        """Get current OCR system status"""
+        return {
+            "textract_available": self.textract_available,
+            "textract_circuit_breaker_state": self.circuit_breaker.state,
+            "textract_failure_count": self.circuit_breaker.failure_count,
+            "doctr_loaded": self.doctr_predictor is not None,
+            "paddleocr_loaded": self.paddleocr_model is not None,  # Add this line
+            "device": str(DEVICE),
+            "supported_modes": [mode.value for mode in OCRMode]
+        }
+
+_ocr_processor: Optional[OCRProcessor] = None
+
+def get_ocr_processor() -> OCRProcessor:
+    global _ocr_processor
+    if _ocr_processor is None:
+        _ocr_processor = OCRProcessor()
+    return _ocr_processor
+
+def extract_product_label_text(img: np.ndarray, image_bytes: Optional[bytes] = None, 
+                             ocr_mode: OCRMode = OCRMode.AUTO) -> str:
+
+    return get_ocr_processor().extract_product_label_text(img, image_bytes, ocr_mode)
+
+def get_ocr_status() -> Dict[str, Any]:
+    """Get current OCR system status"""
+    return get_ocr_processor().get_ocr_status()
+
+def clean_product_text(text: str) -> str:
+    if not text:
+        return ""
+    text = " ".join(text.split())
+    for wrong, correct in OCR_CORRECTIONS.items():
+        text = text.replace(wrong, correct)
+    return text
+
+def format_product_label_output(text: str) -> str:
+    if not text or not text.strip():
+        return "No text detected in product label."
+    lines = text.split("\n")
+    section_keywords = ["INGREDIENTS:", "NUTRITION", "CONTAINS:", "ALLERGENS:", "SERVING"]
+    out: List[str] = []
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if any(k in s.upper() for k in section_keywords):
+            out.append(f"\n{s}")
+        else:
+            out.append(s)
+    return "\n".join(out)
+
+def main():
+    logger.info("Use extract_product_label_text() with your image data")
+
+if __name__ == "__main__":
+    main()
+    
+........................................................................
+
+text_process.py:
+
+import cv2
+import numpy as np
+import logging
+import time
+
+logger = logging.getLogger()
+if not logger.handlers:
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(_h)
+logger.setLevel(logging.INFO)
+
+class SmartTextEnhancer:
+    def __init__(self, denoise_retries: int = 1):
+        self.denoise_retries = max(0, int(denoise_retries))
+
+    def enhance_text(self, img_input):
+        t0 = time.perf_counter()
+        try:
+            img = self._load(img_input)
+            logger.info("enhance_text: loaded")
+
+            up = self._upscale(img)
+            logger.info("enhance_text: upscaled ")
+
+            dn = self._denoise(up)
+            logger.info("enhance_text: denoised")
+
+            sh = self._sharpen(dn)
+            logger.info("enhance_text: sharpened")
+
+            rgb = cv2.cvtColor(sh, cv2.COLOR_GRAY2RGB)
+            logger.info("enhance_text: to RGB ")
+            return rgb
+        except Exception as e:
+            logger.exception("enhance_text: failed: %s", str(e))
+            raise
+
+    def _load(self, i):
+        if isinstance(i, str):
+            img = cv2.imread(i)
+            if img is None:
+                raise FileNotFoundError(f"Cannot read image at {i!r}")
+            return img
+        if i is None or not isinstance(i, np.ndarray) or i.size == 0:
+            raise ValueError("Invalid image input: expected non-empty numpy array or path string")
+        return i.copy()
+
+    def _upscale(self, im):
+        try:
+            g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+            _, b = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            ctrs, _ = cv2.findContours(b, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            hs = [
+                cv2.boundingRect(c)[3]
+                for c in ctrs
+                if 3 < cv2.boundingRect(c)[2] < g.shape[1]//3
+                and 2 < cv2.boundingRect(c)[3] < g.shape[0]//5
+                and 0.2 < cv2.boundingRect(c)[2]/cv2.boundingRect(c)[3] < 6.0
+            ]
+            sf = 1.0
+            if hs:
+                m = np.median(hs)
+                sf = 4.0 if m < 8 else 3.0 if m < 12 else 2.5 if m < 18 else 2.0 if m < 25 else 1.5 if m < 35 else 1.0
+            elif min(im.shape[:2]) < 500:
+                sf = 2.0
+            if sf > 1.0:
+                h, w = im.shape[:2]
+                im = cv2.resize(im, (int(w*sf), int(h*sf)), interpolation=cv2.INTER_CUBIC)
+            return im
+        except Exception as e:
+            logger.exception("_upscale failed: %s", str(e))
+            raise
+
+    def _denoise(self, im):
+        last_err = None
+        for attempt in range(self.denoise_retries + 1):
+            try:
+                g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+                s1 = cv2.GaussianBlur(g, (3, 3), 0.8)
+                s2 = cv2.fastNlMeansDenoising(s1, h=6, templateWindowSize=7, searchWindowSize=21)
+                return cv2.bilateralFilter(s2, d=5, sigmaColor=50, sigmaSpace=50)
+            except Exception as e:
+                last_err = e
+                logger.warning("_denoise attempt=%d failed: %s", attempt + 1, str(e))
+        logger.exception("_denoise failed after %d attempts", self.denoise_retries + 1)
+        raise last_err if last_err else RuntimeError("_denoise failed")
+
+    def _sharpen(self, im):
+        try:
+            if len(im.shape) == 2 or im.shape[2] == 1:
+                g = im
+            else:
+                g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+            u = cv2.addWeighted(g, 1.8, cv2.GaussianBlur(g, (0, 0), 1.5), -0.8, 0)
+            l = g.astype(np.float64) + 0.4 * cv2.Laplacian(g, cv2.CV_64F, ksize=3)
+            k = np.array([[-0.5, -1, -0.5], [-1, 7, -1], [-0.5, -1, -0.5]]) / 3
+            kf = cv2.filter2D(g, -1, k)
+            f = cv2.addWeighted(cv2.addWeighted(u, 0.4, l.astype(np.uint8), 0.4, 0), 0.8, kf, 0.2, 0)
+            return cv2.bilateralFilter(f, 3, 20, 20)
+        except Exception as e:
+            logger.exception("_sharpen failed: %s", str(e))
+            raise
+
+...............................................................................
+
+label_extract.py:
+
+from typing import Any, Dict, List, Optional
+from groq import Groq
+import os, json, re, logging, time
+from dotenv import load_dotenv
+
+logger = logging.getLogger()
+if not logger.handlers:
+    h = logging.StreamHandler()
+    h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s %(message)s'))
+    logger.addHandler(h)
+logger.setLevel(logging.INFO)
+
+def _client() -> Groq:
+    load_dotenv()
+    key = os.getenv("GROQ_API_KEY")
+    if not key:
+        logger.error("GROQ_API_KEY missing")
+        raise RuntimeError("GROQ_API_KEY environment variable is missing")
+    return Groq(api_key=key)
+
+def _extract_first_json(s: str) -> Optional[str]:
+    s = s.lstrip("\ufeff").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        if s.endswith("```"): s = s[:-3]
+        s = s.strip()
+    start = None
+    depth = 0
+    in_str = False
+    esc = False
+    for i, ch in enumerate(s):
+        if start is None:
+            if ch == '{':
+                start = i; depth = 1; in_str = False; esc = False
+        else:
+            if in_str:
+                if esc: esc = False
+                elif ch == '\\': esc = True
+                elif ch == '"': in_str = False
+            else:
+                if ch == '"': in_str = True
+                elif ch == '{': depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return s[start:i+1]
+    return None
+
+def _ensure_arrays(obj: Dict[str, Any]) -> Dict[str, List[str]]:
+    out = {"INGREDIENTS": [], "NUTRITION_FACTS": [], "SERVING_SIZE": []}
+    for k in out.keys():
+        v = obj.get(k, [])
+        if isinstance(v, list):
+            out[k] = [str(x).strip() for x in v if str(x).strip()]
+        elif isinstance(v, str) and v.strip():
+            parts = [p.strip() for p in re.split(r"\n|[;]|,(?=\s*\S)", v) if p.strip()]
+            out[k] = parts
+        else:
+            out[k] = []
+    return out
+
+def _normalize_spaces(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip()
+
+def _filter_verbatim_and_order(ocr_text: str, result: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    ocr_norm = _normalize_spaces(ocr_text)
+    def keep(items: List[str]) -> List[str]:
+        kept = []
+        positions = []
+        for it in items:
+            it_norm = _normalize_spaces(it)
+            idx = ocr_norm.find(it_norm)
+            if idx != -1:
+                kept.append(it)
+                positions.append(idx)
+        if not kept:
+            return []
+        order = [x for _, x in sorted(zip(positions, kept), key=lambda t: t[0])]
+        # dedupe while preserving order
+        seen, deduped = set(), []
+        for x in order:
+            if x not in seen:
+                deduped.append(x); seen.add(x)
+        return deduped
+
+    return {
+        "INGREDIENTS": keep(result.get("INGREDIENTS", [])),
+        "NUTRITION_FACTS": keep(result.get("NUTRITION_FACTS", [])),
+        "SERVING_SIZE": keep(result.get("SERVING_SIZE", [])),
+    }
+
+def _call_llm(client: Groq, text: str) -> str:
+    prompt = f"""
+You are a STRICT food label parser.
+
+CONTRACT:
+Return ONLY one JSON object (no code fences, no prose) with EXACTLY these keys as arrays of strings:
+{{
+  "INGREDIENTS": [],
+  "NUTRITION_FACTS": [],
+  "SERVING_SIZE": []
+}}
+
+RULES:
+- Every list item must be an EXACT, VERBATIM substring copied from OCR TEXT.
+- Do NOT infer, normalize, or re-calculate numbers/units.
+- Do NOT add or delete items; if unclear, copy the exact substring or skip it.
+- Preserve the original order.
+- INGREDIENTS: If an "Ingredients:" section exists, split into one item per ingredient (keep parentheses).
+- NUTRITION_FACTS: One fact per item (e.g., "Calories 60", "Sodium 890mg", "% Daily Value 3%").
+- SERVING_SIZE: One detail per item (e.g., "about 2 servings per container", "Serving size 1 cup (227g)").
+- If a category truly does not exist, return an empty list for that category.
+- No keys other than the three above.
+
+OCR TEXT:
+---
+{text}
+---
+Return ONLY the JSON object.
+""".strip()
+
+    resp = client.chat.completions.create(
+        model="compound-beta-mini",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.0,
+        response_format={"type": "json_object"},
+        max_tokens=1200,
+    )
+    return (resp.choices[0].message.content or "").strip()
+
+def run_llm_parse(ocr_text: str) -> Dict[str, List[str]]:
+    req_id = f"req-{int(time.time()*1000)}"
+    if not ocr_text or not ocr_text.strip():
+        logger.info("%s input_empty", req_id)
+        return {"INGREDIENTS": [], "NUTRITION_FACTS": [], "SERVING_SIZE": []}
+
+    t0 = time.time()
+    client = _client()
+    raw = _call_llm(client, ocr_text)
+    logger.info("%s llm_ok bytes=%d ms=%d", req_id, len(raw), round((time.time()-t0)*1000))
+
+    json_str = _extract_first_json(raw)
+    if not json_str:
+        logger.error("%s parse_fail no_json_block", req_id)
+        return {"INGREDIENTS": [], "NUTRITION_FACTS": [], "SERVING_SIZE": []}
+
+    try:
+        data = json.loads(json_str)
+    except Exception as e:
+        logger.error("%s json_fail err=%s", req_id, str(e))
+        return {"INGREDIENTS": [], "NUTRITION_FACTS": [], "SERVING_SIZE": []}
+
+    arrays = _ensure_arrays(data)
+    filtered = _filter_verbatim_and_order(ocr_text, arrays)
+
+    logger.info("%s done sizes ingr=%d nutr=%d serving=%d",
+                req_id, len(filtered["INGREDIENTS"]), len(filtered["NUTRITION_FACTS"]), len(filtered["SERVING_SIZE"]))
+    return filtered
+
+
+..........................................
+
+aliasbuster.py:
+
+from __future__ import annotations
+from typing import Dict, Any, List, Tuple, Optional
+import re
+from dataclasses import dataclass
+import spacy
+from spacy.pipeline import EntityRuler
+from database import seed_oil_database, regulatory_terms
+from rapidfuzz import process as rf_process, fuzz
+
+NEGATION_RX   = re.compile(r"\b(no|zero|free from|without|not|doesn't contain|does not contain)\b", re.I)
+DISCLAIMER_RX = re.compile(r"\b(may contain|processed in|manufactured in a facility|same line|traces of|shared equipment)\b", re.I)
+INGR_HDR_RX   = re.compile(r"\bingredients?\b[:\-]?", re.I)
+CONTAINS_HDR  = re.compile(r"\bcontains?\b[:\-]?", re.I)
+ALLERGEN_RX   = re.compile(r"\b(allergen|allergens|allergy|allergies|warning)\b", re.I)
+NUTRITION_RX  = re.compile(r"\b(nutrition|nutritional|facts|information|per serving|calories)\b", re.I)
+
+NON_OIL_INGREDIENTS = {
+    'onion', 'onions', 'garlic', 'ginger', 'basil', 'oregano', 'thyme', 'rosemary',
+    'salt', 'sugar', 'flour', 'water', 'milk', 'cheese', 'tomato', 'tomatoes',
+    'carrot', 'carrots', 'potato', 'potatoes', 'pepper', 'peppers', 'celery',
+    'spinach', 'lettuce', 'cucumber', 'corn', 'wheat', 'rice', 'oats', 'barley',
+    'chicken', 'beef', 'pork', 'fish', 'salmon', 'tuna', 'egg', 'eggs',
+    'vanilla', 'chocolate', 'cocoa', 'lemon', 'lime', 'orange', 'apple',
+    'vinegar', 'wine', 'beer', 'yeast', 'baking powder', 'baking soda',
+    'juice', 'extract', 'powder', 'paste', 'puree', 'concentrate'
+}
+
+@dataclass
+class OilHit:
+    canonical: str
+    matched: str
+    where: str
+    start: int
+    end: int
+    confidence: float
+    source: str
+    category: Optional[str] = None
+
+_OILS = seed_oil_database()
+_REGS = regulatory_terms()
+
+def _flatten_aliases() -> Tuple[List[str], Dict[str, str]]:
+    pool, tocanon = [], {}
+    for base, meta in _OILS.items():
+        all_terms = [base] + meta.get("aliases", [])
+        for t in all_terms:
+            t2 = t.lower().strip()
+            if t2 and t2 not in tocanon:
+                pool.append(t2)
+                tocanon[t2] = meta["canonical"]
+    return pool, tocanon
+
+_ALIAS_POOL, _ALIAS_TO_CANON = _flatten_aliases()
+
+def _build_nlp() -> spacy.Language:
+    nlp = spacy.blank("en")
+    ruler: EntityRuler = nlp.add_pipe("entity_ruler", config={"phrase_matcher_attr":"LOWER"})
+    patterns = []
+    
+    for base, meta in _OILS.items():
+        canonical = meta["canonical"]
+        for phrase in [base] + meta.get("aliases", []):
+            phrase_clean = phrase.lower().strip()
+            if phrase_clean:
+                patterns.append({
+                    "label": "SEED_OIL", 
+                    "pattern": phrase_clean,
+                    "id": canonical
+                })
+    
+    for term, info in _REGS.items():
+        category = info.get("category", "unknown")
+        patterns.append({
+            "label": "REG_OIL", 
+            "pattern": term.lower(),
+            "id": category
+        })
+        for alias in info.get("aliases", []):
+            alias_clean = alias.lower().strip()
+            if alias_clean:
+                patterns.append({
+                    "label": "REG_OIL", 
+                    "pattern": alias_clean,
+                    "id": category
+                })
+    
+    ruler.add_patterns(patterns)
+    return nlp
+
+_NLP = _build_nlp()
+
+def _section_spans(text: str) -> Dict[str, Tuple[int,int]]:
+    low = text.lower()
+    bounds = {}
+    
+    ing_m = INGR_HDR_RX.search(low)
+    if ing_m:
+        start = ing_m.end()
+        end = len(text)
+        
+        terminators = [
+            "contains", "nutrition", "nutritional", "storage", "manufactured", 
+            "allergen", "serving", "directions", "best before", "expiry",
+            "net weight", "distributed by", "made in", "warnings"
+        ]
+        
+        for cue in terminators:
+            i = low.find(cue, start)
+            if i != -1:
+                end = min(end, i)
+        bounds["ingredients"] = (start, end)
+    
+    con_m = CONTAINS_HDR.search(low)
+    if con_m:
+        start = con_m.start()
+        end = low.find("\n\n", start)
+        if end == -1:
+            next_section = min([
+                pos for pos in [
+                    low.find("nutrition", start + 20),
+                    low.find("directions", start + 20),
+                    low.find("storage", start + 20)
+                ] if pos != -1
+            ] + [len(text)])
+            end = next_section
+        bounds["allergen"] = (start, end)
+    
+    nutr_m = NUTRITION_RX.search(low)
+    if nutr_m:
+        start = nutr_m.start()
+        end = low.find("ingredients", start)
+        if end == -1:
+            end = len(text)
+        bounds["nutrition"] = (start, end)
+    
+    return bounds
+
+def _where(span: Tuple[int,int], sections: Dict[str,Tuple[int,int]]) -> str:
+    start, end = span
+    
+    for section_name, (sec_start, sec_end) in sections.items():
+        if (start >= sec_start and start < sec_end) or (end > sec_start and end <= sec_end):
+            return section_name
+    
+    return "other"
+
+def _calculate_confidence(hit: OilHit, context_window: str) -> float:
+    base_confidence = hit.confidence
+    
+    if hit.where == "ingredients":
+        base_confidence = min(1.0, base_confidence * 1.1)
+    
+    if hit.source == "regulatory" and hit.where not in ["ingredients", "other"]:
+        base_confidence *= 0.8
+    
+    supporting_words = [
+        "oil", "fat", "shortening", "margarine", "blend", "refined",
+        "cold-pressed", "organic", "hydrogenated", "vegetable"
+    ]
+    
+    context_lower = context_window.lower()
+    support_count = sum(1 for word in supporting_words if word in context_lower)
+    
+    if support_count > 0:
+        base_confidence = min(1.0, base_confidence + (support_count * 0.02))
+    
+    return base_confidence
+
+def _is_valid_oil_match(ingredient_clean: str, matched_oil: str) -> bool:
+
+    if ingredient_clean in NON_OIL_INGREDIENTS:
+        return False
+
+    ingredient_words = set(ingredient_clean.split())
+    oil_words = set(matched_oil.split())
+
+    if len(ingredient_words) == 1 and ingredient_words.issubset(oil_words):
+        oil_indicators = {'oil', 'fat', 'shortening', 'margarine', 'butter'}
+        if not any(indicator in ingredient_clean for indicator in oil_indicators):
+            return False
+
+    if len(ingredient_clean) < 5:
+        return False
+    
+    ambiguous_terms = {
+        'corn', 'rice', 'coconut', 'palm', 'olive', 'avocado', 
+        'sesame', 'flax', 'hemp', 'chia', 'pumpkin', 'sunflower'
+    }
+    
+    if any(term in ingredient_clean for term in ambiguous_terms):
+        if 'oil' not in ingredient_clean and 'fat' not in ingredient_clean:
+            return False
+    
+    return True
+
+def _enhanced_fuzzy_matching(ingredient_clean: str, min_score: float = 95.0) -> Optional[Tuple[str, float]]:
+
+    if ingredient_clean in _ALIAS_TO_CANON:
+        return (_ALIAS_TO_CANON[ingredient_clean], 100.0)
+    
+    match_result = rf_process.extractOne(
+        ingredient_clean, 
+        _ALIAS_POOL, 
+        scorer=fuzz.token_set_ratio
+    )
+    
+    if not match_result or match_result[1] < min_score:
+        return None
+    
+    matched_alias, score = match_result[0], match_result[1]
+    
+    if not _is_valid_oil_match(ingredient_clean, matched_alias):
+        return None
+
+    if any(term in ingredient_clean for term in ['oil', 'fat', 'shortening', 'margarine']):
+        score = min(100.0, score * 1.1)
+    
+    len_ratio = min(len(ingredient_clean), len(matched_alias)) / max(len(ingredient_clean), len(matched_alias))
+    if len_ratio < 0.5:
+        score *= 0.9
+    
+    return (matched_alias, score)
+
+def detect_seed_oils(ocr_text: str, ingredients_list: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    if not ocr_text: 
+        return []
+    
+    sections = _section_spans(ocr_text)
+    hits: Dict[Tuple[str,str,int,int], OilHit] = {}
+
+    doc = _NLP(ocr_text)
+    for ent in doc.ents:
+        if ent.label_ == "SEED_OIL":
+            key = ent.text.lower().strip()
+            canonical = _ALIAS_TO_CANON.get(key, key.title())
+            section = _where((ent.start_char, ent.end_char), sections)
+            
+            if section == "ingredients":
+                confidence = 0.99
+            elif section == "allergen":
+                confidence = 0.85
+            else:
+                confidence = 0.80
+            
+            hit_key = (canonical, key, ent.start_char, ent.end_char)
+            hits[hit_key] = OilHit(
+                canonical=canonical,
+                matched=ent.text,
+                where=section,
+                start=ent.start_char,
+                end=ent.end_char,
+                confidence=confidence,
+                source="ruler",
+                category="seed_oil"
+            )
+        
+        elif ent.label_ == "REG_OIL":
+            key = ent.text.lower().strip()
+            reg_info = None
+            
+            for term, info in _REGS.items():
+                if term == key or key in [a.lower() for a in info.get("aliases", [])]:
+                    reg_info = info
+                    break
+            
+            if reg_info:
+                section = _where((ent.start_char, ent.end_char), sections)
+                category = reg_info.get("category", "unknown")
+                
+                confidence = 0.75 if section == "ingredients" else 0.60
+                
+                hit_key = (category, key, ent.start_char, ent.end_char)
+                hits[hit_key] = OilHit(
+                    canonical=category.replace("_", " ").title(),
+                    matched=ent.text,
+                    where=section,
+                    start=ent.start_char,
+                    end=ent.end_char,
+                    confidence=confidence,
+                    source="regulatory",
+                    category=category
+                )
+
+    if ingredients_list:
+        for ingredient in ingredients_list:
+            if not ingredient or len(ingredient.strip()) < 3:
+                continue
+                
+            ingredient_clean = ingredient.lower().strip()
+            
+            if ingredient_clean in _ALIAS_TO_CANON:
+                continue
+            
+            match_result = _enhanced_fuzzy_matching(ingredient_clean)
+            
+            if match_result:
+                matched_alias, score = match_result
+                canonical = _ALIAS_TO_CANON[matched_alias]
+                
+                hit_key = (canonical, ingredient_clean, -1, -1)
+                hits[hit_key] = OilHit(
+                    canonical=canonical,
+                    matched=ingredient,
+                    where="ingredients",
+                    start=-1,
+                    end=-1,
+                    confidence=score / 100.0,
+                    source="fuzzy",
+                    category="seed_oil"
+                )
+
+    validated_hits: List[OilHit] = []
+    
+    for hit in hits.values():
+        if hit.start == -1:
+            context_window = ""
+        else:
+            window_start = max(0, hit.start - 100)
+            window_end = min(len(ocr_text), hit.end + 100)
+            context_window = ocr_text[window_start:window_end]
+        
+        if NEGATION_RX.search(context_window):
+            continue
+        
+        if DISCLAIMER_RX.search(context_window) and hit.where != "ingredients":
+            hit.where = "disclaimer"
+            hit.confidence = min(hit.confidence, 0.50)
+        
+        hit.confidence = _calculate_confidence(hit, context_window)
+        
+        validated_hits.append(hit)
+
+    best_hits: Dict[str, OilHit] = {}
+    
+    for hit in validated_hits:
+        key = hit.canonical
+        
+        if key not in best_hits:
+            best_hits[key] = hit
+        else:
+            current_best = best_hits[key]
+            
+            if hit.where == "ingredients" and current_best.where != "ingredients":
+                best_hits[key] = hit
+            elif hit.where == current_best.where and hit.confidence > current_best.confidence:
+                best_hits[key] = hit
+            elif hit.source == "ruler" and current_best.source == "fuzzy":
+                best_hits[key] = hit
+
+    results = []
+    for hit in best_hits.values():
+        result = {
+            "canonical": hit.canonical,
+            "matched": hit.matched,
+            "where": hit.where,
+            "start": hit.start,
+            "end": hit.end,
+            "confidence": round(hit.confidence, 3),
+            "source": hit.source
+        }
+        
+        if hit.category and hit.source == "regulatory":
+            result["category"] = hit.category
+        
+        results.append(result)
+
+    results.sort(key=lambda x: x["confidence"], reverse=True)
+    
+    return results
+
+def get_oil_statistics() -> Dict[str, Any]:
+    total_oils = len(_OILS)
+    total_aliases = sum(len(meta.get("aliases", [])) + 1 for meta in _OILS.values())
+    total_regulatory = len(_REGS)
+    total_reg_aliases = sum(len(info.get("aliases", [])) + 1 for info in _REGS.values())
+    
+    return {
+        "seed_oils_count": total_oils,
+        "seed_oil_aliases_count": total_aliases,
+        "regulatory_terms_count": total_regulatory,
+        "regulatory_aliases_count": total_reg_aliases,
+        "total_searchable_terms": total_aliases + total_reg_aliases,
+        "fuzzy_matching_available": True
+    }
+
+..................................................
+
+.env:
+
+GROQ_API_KEY=
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+AWS_DEFAULT_REGION=
+S3_BUCKET=
+S3_PREFIX=
+
+
+........................................
+
+streamlit_app.py:
+
+import os
+import io
+import time
+import requests
+import streamlit as st
+from PIL import Image
+
+API_URL = os.getenv("LD_API_URL", "http://localhost:8000/label-detection")
+
+st.set_page_config(
+    page_title="Label Detection System", 
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+st.markdown("""
+<style>
+.stApp {
+    background-color: #ffffff;
+}
+
+.main-header {
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+    padding: 1.5rem;
+    border-radius: 8px;
+    text-align: center;
+    margin-bottom: 2rem;
+}
+
+.main-header h1 {
+    color: #343a40;
+    font-size: 2rem;
+    margin-bottom: 0.5rem;
+}
+
+.main-header p {
+    color: #6c757d;
+    margin: 0;
+}
+
+.upload-box {
+    border: 2px dashed #dee2e6;
+    border-radius: 8px;
+    padding: 2rem;
+    text-align: center;
+    background: #f8f9fa;
+    margin: 1rem 0;
+}
+
+.results-container {
+    background: #ffffff;
+    border: 1px solid #e9ecef;
+    border-radius: 8px;
+    padding: 1.5rem;
+    margin: 1rem 0;
+}
+
+.seed-oil-item {
+    background: #fff3cd;
+    border: 1px solid #ffeaa7;
+    border-radius: 6px;
+    padding: 0.75rem;
+    margin: 0.5rem 0;
+    color: #856404;
+    font-weight: 500;
+}
+
+.clean-result {
+    background: #d4edda;
+    border: 1px solid #c3e6cb;
+    border-radius: 6px;
+    padding: 1rem;
+    color: #155724;
+    font-weight: 500;
+    text-align: center;
+}
+
+.info-box {
+    background: #e7f3ff;
+    border: 1px solid #b3d9ff;
+    border-radius: 6px;
+    padding: 0.75rem;
+    margin: 0.5rem 0;
+    color: #004085;
+}
+
+.metric-row {
+    display: flex;
+    gap: 1rem;
+    margin: 1rem 0;
+}
+
+.metric-item {
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+    border-radius: 6px;
+    padding: 0.75rem;
+    flex: 1;
+    text-align: center;
+}
+
+.metric-value {
+    font-size: 1.2rem;
+    font-weight: bold;
+    color: #343a40;
+}
+
+.metric-label {
+    font-size: 0.85rem;
+    color: #6c757d;
+    margin-top: 0.25rem;
+}
+
+.stButton > button {
+    background: #007bff;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 0.75rem 1.5rem;
+    font-weight: 500;
+    width: 100%;
+    transition: background-color 0.2s;
+}
+
+.stButton > button:hover {
+    background: #0056b3;
+}
+
+.section-title {
+    color: #343a40;
+    font-size: 1.25rem;
+    font-weight: 600;
+    margin-bottom: 1rem;
+    border-bottom: 2px solid #e9ecef;
+    padding-bottom: 0.5rem;
+}
+
+.file-info {
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+    border-radius: 6px;
+    padding: 0.5rem 1rem;
+    margin: 0.5rem 0;
+    font-size: 0.9rem;
+    color: #6c757d;
+}
+
+.ocr-selection {
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+    border-radius: 6px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+.ocr-mode-info {
+    background: #e3f2fd;
+    border: 1px solid #bbdefb;
+    border-radius: 6px;
+    padding: 0.75rem;
+    margin: 0.5rem 0;
+    color: #0d47a1;
+    font-size: 0.9rem;
+}
+
+.error-box {
+    background: #f8d7da;
+    border: 1px solid #f5c6cb;
+    border-radius: 6px;
+    padding: 1rem;
+    color: #721c24;
+    margin: 1rem 0;
+}
+
+.warning-box {
+    background: #fff3cd;
+    border: 1px solid #ffeaa7;
+    border-radius: 6px;
+    padding: 1rem;
+    color: #856404;
+    margin: 1rem 0;
+}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown("""
+<div class="main-header">
+    <h1>Label Detection System</h1>
+    <p>Seed oil analysis for food product labels</p>
+</div>
+""", unsafe_allow_html=True)
+
+# Initialize session state
+if 'uploaded_file' not in st.session_state:
+    st.session_state.uploaded_file = None
+if 'analysis_results' not in st.session_state:
+    st.session_state.analysis_results = None
+if 'processing_time' not in st.session_state:
+    st.session_state.processing_time = None
+
+col1, col2 = st.columns([1, 1], gap="large")
+
+with col1:
+    st.markdown('<div class="section-title">Upload Image</div>', unsafe_allow_html=True)
+    
+    st.markdown("""
+    <div class="upload-box">
+        <h4 style="color: #343a40; margin-bottom: 0.5rem;">Select Product Label Image</h4>
+        <p style="color: #6c757d; margin: 0;">Upload a clear image showing the ingredients list</p>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    uploaded = st.file_uploader(
+        "Choose file",
+        type=["png", "jpg", "jpeg", "tif", "tiff", "bmp"],
+        label_visibility="collapsed"
+    )
+
+    # Update session state when new file is uploaded
+    if uploaded != st.session_state.uploaded_file:
+        st.session_state.uploaded_file = uploaded
+        st.session_state.analysis_results = None
+        st.session_state.processing_time = None
+
+    if uploaded:
+        st.markdown('<div class="section-title">Image Preview</div>', unsafe_allow_html=True)
+        
+        preview_img = Image.open(uploaded).convert("RGB")
+        st.image(preview_img, use_container_width=True)
+        
+        file_size = len(uploaded.getvalue()) / (1024 * 1024)
+        st.markdown(f"""
+        <div class="file-info">
+            <strong>File:</strong> {uploaded.name} | <strong>Size:</strong> {file_size:.2f} MB
+        </div>
+        """, unsafe_allow_html=True)
+
+with col2:
+    st.markdown('<div class="section-title">OCR Configuration</div>', unsafe_allow_html=True)
+    
+    st.markdown("""
+    <div class="ocr-selection">
+        <h4 style="color: #343a40; margin-bottom: 0.5rem;">Select OCR Engine</h4>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    ocr_mode = st.selectbox(
+        "OCR Mode",
+        options=["auto", "aws_textract", "paddleocr", "doctr"],
+        format_func=lambda x: {
+            "auto": "Auto (Recommended)",
+            "aws_textract": "AWS Textract",
+            "paddleocr": "PaddleOCR",
+            "doctr": "DocTR (Local)"
+        }[x],
+        help="Choose the OCR engine for text extraction",
+        label_visibility="collapsed"
+    )
+    
+    # OCR Mode Information
+    mode_descriptions = {
+        "auto": "Automatically selects the best OCR engine: AWS Textract → PaddleOCR → DocTR fallback",
+        "aws_textract": "AWS cloud-based OCR service - best for complex layouts and handwritten text",
+        "paddleocr": "PaddlePaddle OCR - excellent balance of accuracy and speed for printed text",
+        "doctr": "Local OCR processing - fast but may be less accurate for complex images"
+    }
+    
+    st.markdown(f"""
+    <div class="ocr-mode-info">
+        <strong>Selected:</strong> {ocr_mode.upper()}<br>
+        {mode_descriptions[ocr_mode]}
+    </div>
+    """, unsafe_allow_html=True)
+    
+    st.markdown("<br>", unsafe_allow_html=True)
+    detect_btn = st.button("Analyze Image", type="primary", disabled=not uploaded)
+
+    st.markdown('<div class="section-title">Analysis Results</div>', unsafe_allow_html=True)
+    
+    if detect_btn and uploaded:
+        try:
+            start_time = time.time()
+            
+            # Prepare image for API
+            img = Image.open(uploaded).convert("RGB")
+            buf = io.BytesIO()
+            fmt = "PNG"
+            mime = uploaded.type or "image/png"
+            
+            if mime.lower() in ("image/jpeg", "image/jpg") or uploaded.name.lower().endswith((".jpg", ".jpeg")):
+                fmt, mime = "JPEG", "image/jpeg"
+            
+            img.save(buf, format=fmt, quality=95)
+            buf.seek(0)
+
+            files = {"file": (uploaded.name, buf, mime)}
+            params = {"ocr_mode": ocr_mode}
+            
+            with st.spinner("Processing image..."):
+                resp = requests.post(API_URL, files=files, params=params, timeout=45)
+            
+            processing_time = time.time() - start_time
+            st.session_state.processing_time = processing_time
+
+            if resp.status_code != 200:
+                try:
+                    detail = resp.json().get("detail", "Unknown error")
+                except Exception:
+                    detail = resp.text
+                
+                st.markdown(f"""
+                <div class="error-box">
+                    <strong>Analysis Failed:</strong> {detail}
+                </div>
+                """, unsafe_allow_html=True)
+                
+                if resp.status_code == 422:
+                    st.markdown("""
+                    <div class="warning-box">
+                        <strong>Tip:</strong> Try switching to 'Auto' mode or a different OCR engine
+                    </div>
+                    """, unsafe_allow_html=True)
+            else:
+                data = resp.json()
+                st.session_state.analysis_results = data
+                
+                # Display metrics
+                ocr_mode_used = data.get("ocr_mode_used", ocr_mode)
+                st.markdown(f"""
+                <div class="metric-row">
+                    <div class="metric-item">
+                        <div class="metric-value">{processing_time:.1f}s</div>
+                        <div class="metric-label">Processing Time</div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-value">{ocr_mode_used.upper()}</div>
+                        <div class="metric-label">OCR Engine Used</div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                # Display results
+                seed_oils = data.get("seed_oils", [])
+                
+                st.markdown('<div class="section-title">Detection Results</div>', unsafe_allow_html=True)
+                
+                if seed_oils and seed_oils != ["No seed oils present in this product."] and not any("No seed oils" in oil for oil in seed_oils):
+                    st.markdown("**Seed oils found in this product:**")
+                    
+                    valid_oils = [oil for oil in seed_oils if "No seed oils" not in oil]
+                    
+                    for oil in valid_oils:
+                        st.markdown(f"""
+                        <div class="seed-oil-item">
+                            {oil}
+                        </div>
+                        """, unsafe_allow_html=True)
+                    
+                    st.markdown(f"""
+                    <div class="info-box">
+                        <strong>Total detected:</strong> {len(valid_oils)} seed oil(s)
+                    </div>
+                    """, unsafe_allow_html=True)
+                else:
+                    st.markdown("""
+                    <div class="clean-result">
+                        No seed oils present in this product label.
+                    </div>
+                    """, unsafe_allow_html=True)
+
+        except requests.Timeout:
+            st.markdown("""
+            <div class="error-box">
+                <strong>Timeout Error:</strong> Request took too long. Please try again.
+            </div>
+            """, unsafe_allow_html=True)
+        except requests.ConnectionError:
+            st.markdown("""
+            <div class="error-box">
+                <strong>Connection Error:</strong> Cannot connect to analysis service. Please check if the service is running.
+            </div>
+            """, unsafe_allow_html=True)
+        except Exception as e:
+            st.markdown(f"""
+            <div class="error-box">
+                <strong>Analysis Error:</strong> {str(e)}
+            </div>
+            """, unsafe_allow_html=True)
+    
+    elif st.session_state.analysis_results:
+        # Show previous results if available
+        data = st.session_state.analysis_results
+        processing_time = st.session_state.processing_time or 0
+        
+        ocr_mode_used = data.get("ocr_mode_used", "unknown")
+        st.markdown(f"""
+        <div class="metric-row">
+            <div class="metric-item">
+                <div class="metric-value">{processing_time:.1f}s</div>
+                <div class="metric-label">Processing Time</div>
+            </div>
+            <div class="metric-item">
+                <div class="metric-value">{ocr_mode_used.upper()}</div>
+                <div class="metric-label">OCR Engine Used</div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        seed_oils = data.get("seed_oils", [])
+        
+        st.markdown('<div class="section-title">Detection Results</div>', unsafe_allow_html=True)
+        
+        if seed_oils and seed_oils != ["No seed oils present in this product."] and not any("No seed oils" in oil for oil in seed_oils):
+            st.markdown("**Seed oils found in this product:**")
+            
+            valid_oils = [oil for oil in seed_oils if "No seed oils" not in oil]
+            
+            for oil in valid_oils:
+                st.markdown(f"""
+                <div class="seed-oil-item">
+                    {oil}
+                </div>
+                """, unsafe_allow_html=True)
+            
+            st.markdown(f"""
+            <div class="info-box">
+                <strong>Total detected:</strong> {len(valid_oils)} seed oil(s)
+            </div>
+            """, unsafe_allow_html=True)
+        else:
+            st.markdown("""
+            <div class="clean-result">
+                Clean Product - No seed oils detected
+            </div>
+            """, unsafe_allow_html=True)
+    
+    else:
+        st.markdown("""
+        <div class="results-container">
+            <div style="text-align: center; padding: 2rem; color: #6c757d;">
+                <h4 style="color: #343a40;">Ready for Analysis</h4>
+                <p>Upload a product label image and select OCR mode to detect seed oils</p>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        # st.markdown('<div class="section-title">System Information</div>', unsafe_allow_html=True)
+        
+        # st.markdown("""
+        # <div class="info-box">
+        #     <strong>OCR Engines:</strong> AWS Textract, DocTR, Auto-selection
+        # </div>
+        # """, unsafe_allow_html=True)
+        
+        # st.markdown("""
+        # <div class="info-box">
+        #     <strong>Supported Formats:</strong> PNG, JPEG, TIFF, BMP
+        # </div>
+        # """, unsafe_allow_html=True)
+        
+        # st.markdown("""
+        # <div class="info-box">
+        #     <strong>Maximum File Size:</strong> 12MB
+        # </div>
+        # """, unsafe_allow_html=True)
+        
+        # st.markdown("""
+        # <div class="info-box">
+        #     <strong>Average Processing:</strong> 3-8 seconds
+        # </div>
+        # """, unsafe_allow_html=True)
+
+# st.markdown("<br><hr>", unsafe_allow_html=True)
+# st.markdown("""
+# <div style="text-align: center; padding: 1rem; color: #6c757d; font-size: 0.9rem;">
+#     Seed Oil Detection System | Multi-Engine OCR Technology
+# </div>
+# """, unsafe_allow_html=True)

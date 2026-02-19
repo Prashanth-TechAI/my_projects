@@ -1,0 +1,361 @@
+app.py: 
+#!/usr/bin/env python3
+import os
+import sys
+import threading
+import datetime
+
+import sounddevice as sd
+from dotenv import load_dotenv
+from openai import OpenAI, OpenAIError
+import tkinter as tk
+
+from recorder import Recorder, calibrate_noise
+from stt      import init_stt, transcribe
+from tts      import speak
+
+# ─── Configuration ──────────────────────────────────
+load_dotenv()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+MODEL_NAME     = os.getenv("MODEL_NAME",   "gpt-4")
+WHISPER_SIZE   = os.getenv("WHISPER_SIZE", "small")
+SAMPLE_RATE    = int(os.getenv("SAMPLE_RATE", "16000"))
+
+if not OPENAI_API_KEY:
+    print("🔑 Please set OPENAI_API_KEY in your .env", file=sys.stderr)
+    sys.exit(1)
+
+# ─── Initialize clients ─────────────────────────────
+openai     = OpenAI(api_key=OPENAI_API_KEY)
+init_stt(WHISPER_SIZE)
+
+# ─── Recorder + Chat History ───────────────────────
+threshold = calibrate_noise(2.0, SAMPLE_RATE)
+rec       = Recorder(threshold, SAMPLE_RATE)
+history   = [{
+    "role":    "system",
+    "content": "You are FRIDAY, a voice-first assistant speaking in short,simple natural Indian English."
+}]
+
+# ─── Push-to-Talk State ─────────────────────────────
+listening      = False
+listening_lock = threading.Lock()
+
+def time_based_greeting() -> str:
+    """Return a greeting based on local hour (Asia/Kolkata)."""
+    h = datetime.datetime.now().hour
+    if 5 <= h < 12:   return "Good morning, sir. How are you today?"
+    if 12 <= h < 17:  return "Good afternoon, sir. How’s your day going?"
+    if 17 <= h < 21:  return "Good evening, sir. How was your day?"
+    return "Hello, sir. Burning the midnight oil?"
+
+def process_interaction(audio: bytes):
+    """STT → GPT → TTS on one audio chunk."""
+    sd.stop()  # interrupt any ongoing speech
+
+    # 1) Transcribe
+    try:
+        user_text = transcribe(audio, SAMPLE_RATE)
+    except Exception as e:
+        print(f"⚠️ ASR error: {e}")
+        return
+
+    if not user_text:
+        print("⚠️ Didn’t catch that.")
+        return
+
+    print(f"You: {user_text}")
+    if user_text.lower() in ("exit","quit","bye"):
+        print("👋 Goodbye!")
+        root.quit()
+        return
+
+    # 2) ChatGPT
+    history.append({"role":"user","content":user_text})
+    try:
+        resp  = openai.chat.completions.create(
+            model=MODEL_NAME,
+            messages=history,
+            temperature=0.7,
+            max_tokens=256
+        )
+        reply = resp.choices[0].message.content.strip()
+    except OpenAIError as e:
+        print(f"⚠️ OpenAI error: {e}")
+        return
+
+    print(f"FRIDAY: {reply}")
+    history.append({"role":"assistant","content":reply})
+    if len(history) > 20:
+        del history[:-20]
+
+    # 3) Speak back
+    speak(reply, block=False)
+
+# ─── Build the GUI ──────────────────────────────────
+root   = tk.Tk()
+root.title("FRIDAY Voice Assistant")
+
+status = tk.Label(
+    root,
+    text="Click “Listen” to speak with FRIDAY",
+    padx=20, pady=10
+)
+status.pack()
+
+def on_listen():
+    """Toggle push-to-talk: hold to record, release to send."""
+    global listening
+    with listening_lock:
+        if not listening:
+            # → Start recording
+            listening = True
+            btn.config(text="Stop Listening")
+            status.config(text="Recording… click again to stop.")
+            rec.start()
+
+            def worker():
+                global listening
+                # wait until user toggles off
+                while True:
+                    with listening_lock:
+                        if not listening:
+                            break
+                    sd.sleep(50)
+
+                rec.stop()
+                audio = rec.flush_buffer()
+                if audio is None:
+                    print("⚠️ No audio captured.")
+                else:
+                    process_interaction(audio)
+
+                # reset UI
+                with listening_lock:
+                    listening = False
+                btn.config(text="Listen")
+                status.config(text="Click “Listen” to speak with FRIDAY")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        else:
+            # → Stop recording
+            listening = False
+
+btn = tk.Button(root, text="Listen", width=20, command=on_listen)
+btn.pack(pady=10)
+
+def on_closing():
+    """Cleanup streams on exit."""
+    global listening
+    with listening_lock:
+        listening = False
+    rec.stop()
+    rec.close()
+    sd.stop()
+    root.destroy()
+
+root.protocol("WM_DELETE_WINDOW", on_closing)
+
+# ─── Startup Greeting & Run ────────────────────────
+greet = time_based_greeting()
+print(f"FRIDAY (greeting): {greet}")
+speak(greet, block=False)
+
+root.mainloop()
+
+..........................................
+
+stt.py:
+
+import os
+import sys
+import tempfile
+import whisper
+from scipy.io.wavfile import write as write_wav
+
+_whisper_model = None
+
+def init_stt(model_size: str = "small"):
+    global _whisper_model
+    if _whisper_model is None:
+        print(f"Loading Whisper (‘{model_size}’)…", file=sys.stderr)
+        _whisper_model = whisper.load_model(model_size)
+    return _whisper_model
+
+def transcribe(audio_int16: bytes, sample_rate: int) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        write_wav(tmp.name, sample_rate, audio_int16)
+    print("📝 Transcribing…")
+    result = _whisper_model.transcribe(tmp.name, language="en")
+    os.unlink(tmp.name)
+    return result["text"].strip()
+
+
+......................
+
+tts.py:
+
+# tts.py
+import sounddevice as sd
+from TTS.api import TTS
+
+_tts = None
+
+def init_tts():
+    global _tts
+    if _tts is None:
+        for m in (
+            "tts_models/en/ekstep/ekstep-glow-tts",
+            "tts_models/en/ljspeech/glow-tts",
+        ):
+            try:
+                _tts = TTS(model_name=m, gpu=False, progress_bar=False)
+                break
+            except Exception:
+                continue
+        if _tts is None:
+            raise RuntimeError("No TTS model available")
+    return _tts
+
+def speak(text, block=True):
+    """
+    Generate and play speech. If block=False, returns immediately and
+    lets sounddevice play in the background.
+    """
+    tts = init_tts()
+    wav = tts.tts(text)
+    sr  = tts.synthesizer.output_sample_rate
+    sd.play(wav, sr)           # non-blocking by default
+    if block:
+        sd.wait()              # only wait if the caller wants to block
+
+........................................................................................
+
+recorder.py:
+
+import queue
+import numpy as np
+import sounddevice as sd
+
+class Recorder:
+    def __init__(
+        self,
+        threshold: float,
+        sample_rate: int,
+        min_speech_time: float = 0.1,
+        silence_limit: float   = 0.3,
+        debug: bool            = False,
+    ):
+        self.threshold      = threshold
+        self.sample_rate    = sample_rate
+        self.min_speech     = min_speech_time
+        self.silence_limit  = silence_limit
+        self.debug          = debug
+        self.frame_len      = int(0.02 * sample_rate)  # 20 ms
+        self.buf            = []
+        self.silence_frames = 0
+        self.q              = queue.Queue()            # for legacy VAD
+
+        # Open the PortAudio stream once
+        self.stream = sd.InputStream(
+            samplerate  = sample_rate,
+            channels    = 1,
+            dtype       = "float32",
+            blocksize   = self.frame_len,
+            callback    = self._callback,
+        )
+
+    def _callback(self, indata, frames, time, status):
+        frame = indata[:, 0]
+        rms   = float(np.sqrt((frame**2).mean()))
+        if self.debug:
+            print(f"[DEBUG] rms={rms:.4f}")
+
+        # 1) ALWAYS buffer every incoming frame
+        self.buf.append(frame.copy())
+
+        # 2) (Optional) VAD-auto-flush into self.q
+        if rms > self.threshold:
+            self.silence_frames = 0
+        else:
+            if self.buf:
+                self.silence_frames += 1
+                silent_secs = (self.silence_frames * self.frame_len / self.sample_rate)
+                if silent_secs > self.silence_limit:
+                    audio = np.concatenate(self.buf)
+                    dur   = audio.shape[0] / self.sample_rate
+                    if dur >= self.min_speech:
+                        int16 = (audio * 32767).astype(np.int16)
+                        print(f"📡 VAD‐captured utterance ({dur:.2f}s)")
+                        self.q.put(int16)
+                    elif self.debug:
+                        print(f"❌ VAD‐discarded too-short ({dur:.2f}s)")
+                    self.buf            = []
+                    self.silence_frames = 0
+
+    def start(self):
+        """Begin buffering (and VAD)."""
+        try:
+            self.buf            = []
+            self.silence_frames = 0
+            self.stream.start()
+            print(f"🎤 Recorder started (threshold={self.threshold:.4f})")
+        except Exception as e:
+            print(f"⚠️ Recorder start error: {e}")
+
+    def stop(self):
+        """Stop buffering; buffer remains for manual flush."""
+        try:
+            self.stream.stop()
+        except Exception:
+            pass
+
+    def close(self):
+        """On shutdown, fully close the stream."""
+        try:
+            self.stream.close()
+        except Exception:
+            pass
+
+    def read(self, timeout: float = 0.1):
+        """Legacy VAD‐based read (unused by push-to-talk)."""
+        try:
+            return self.q.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def flush_buffer(self):
+        """
+        Manual flush: return *all* buffered audio as int16, even if
+        below VAD threshold or too short. Clears the buffer.
+        """
+        if not self.buf:
+            return None
+        audio = np.concatenate(self.buf)
+        self.buf            = []
+        self.silence_frames = 0
+        return (audio * 32767).astype(np.int16)
+
+
+def calibrate_noise(duration: float, sample_rate: int) -> float:
+    """Measure ambient noise and pick a threshold."""
+    import numpy as np
+    import sounddevice as sd
+
+    print(f"⏱ Calibrating ambient noise for {duration}s—please be silent…")
+    data     = sd.rec(
+        int(duration * sample_rate),
+        samplerate=sample_rate,
+        channels=1,
+        dtype="float32",
+    )
+    sd.wait()
+    flat      = data.flatten()
+    noise_rms = float(np.sqrt((flat**2).mean()))
+
+    # Lower multiplier for greater sensitivity:
+    thr = noise_rms * 0.5  # was 1.5
+    thr = max(thr, 0.01)   # never less than 0.01
+    print(f"🔊 Ambient RMS={noise_rms:.4f}; threshold={thr:.4f}\n")
+    return thr

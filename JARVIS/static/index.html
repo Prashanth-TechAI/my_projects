@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>FRIDAY Voice Assistant</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      margin: 0;
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 60px auto 80px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: #333;
+    }
+    
+    header {
+      background: rgba(0, 0, 0, 0.8);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.5em;
+      font-weight: bold;
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    
+    #chat {
+      padding: 20px;
+      overflow-y: auto;
+      background: rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(10px);
+      display: flex;
+      flex-direction: column;
+      gap: 15px;
+    }
+    
+    .msg {
+      padding: 12px 16px;
+      border-radius: 18px;
+      max-width: 70%;
+      word-wrap: break-word;
+      line-height: 1.4;
+      position: relative;
+      animation: fadeIn 0.3s ease-in;
+    }
+    
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    
+    .user {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      align-self: flex-end;
+      margin-left: auto;
+      border-bottom-right-radius: 4px;
+    }
+    
+    .friday {
+      background: rgba(255, 255, 255, 0.95);
+      color: #333;
+      align-self: flex-start;
+      margin-right: auto;
+      border-bottom-left-radius: 4px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    }
+    
+    .msg .label {
+      font-weight: bold;
+      font-size: 0.9em;
+      margin-bottom: 4px;
+      opacity: 0.8;
+    }
+    
+    .msg .content {
+      font-size: 1em;
+    }
+    
+    .thinking {
+      background: rgba(255, 255, 255, 0.8);
+      color: #666;
+      align-self: flex-start;
+      margin-right: auto;
+      font-style: italic;
+      animation: pulse 1.5s ease-in-out infinite;
+    }
+    
+    @keyframes pulse {
+      0%, 100% { opacity: 0.6; }
+      50% { opacity: 1; }
+    }
+    
+    #controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      background: rgba(0, 0, 0, 0.8);
+      backdrop-filter: blur(10px);
+      padding: 20px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    
+    #speakBtn {
+      padding: 15px 25px;
+      font-size: 1.1em;
+      cursor: pointer;
+      border: none;
+      border-radius: 50px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      transition: all 0.3s ease;
+      font-weight: bold;
+      min-width: 140px;
+      box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+    }
+    
+    #speakBtn:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+    }
+    
+    #speakBtn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+    
+    #speakBtn.recording {
+      background: linear-gradient(135deg, #ff6b6b 0%, #ee5a24 100%);
+      animation: recordingPulse 1s ease-in-out infinite;
+    }
+    
+    @keyframes recordingPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+    }
+    
+    #status {
+      color: #fff;
+      font-size: 1em;
+      font-weight: 500;
+      min-width: 120px;
+      text-align: center;
+    }
+    
+    .error {
+      color: #ff6b6b;
+      background: rgba(255, 107, 107, 0.1);
+      border: 1px solid rgba(255, 107, 107, 0.3);
+      padding: 10px;
+      border-radius: 8px;
+      margin: 10px 0;
+      text-align: center;
+    }
+    
+    .wave-indicator {
+      display: none;
+      align-items: center;
+      gap: 2px;
+      margin-left: 10px;
+    }
+    
+    .wave-indicator.active {
+      display: flex;
+    }
+    
+    .wave-bar {
+      width: 3px;
+      height: 20px;
+      background: white;
+      border-radius: 2px;
+      animation: wave 1s ease-in-out infinite;
+    }
+    
+    .wave-bar:nth-child(2) { animation-delay: 0.1s; }
+    .wave-bar:nth-child(3) { animation-delay: 0.2s; }
+    .wave-bar:nth-child(4) { animation-delay: 0.3s; }
+    .wave-bar:nth-child(5) { animation-delay: 0.4s; }
+    
+    @keyframes wave {
+      0%, 100% { transform: scaleY(0.5); }
+      50% { transform: scaleY(1); }
+    }
+    
+    /* Responsive design */
+    @media (max-width: 768px) {
+      .msg {
+        max-width: 85%;
+      }
+      
+      #controls {
+        flex-direction: column;
+        gap: 10px;
+        padding: 15px;
+      }
+      
+      #speakBtn {
+        padding: 12px 20px;
+        font-size: 1em;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    🤖 FRIDAY Voice Assistant
+  </header>
+  
+  <div id="chat">
+    <div class="msg friday">
+      <div class="label">FRIDAY:</div>
+      <div class="content">Hello! I'm FRIDAY, your voice assistant. Click the record button to start our conversation.</div>
+    </div>
+  </div>
+  
+  <div id="controls">
+    <button id="speakBtn" disabled>
+      🎤 Record
+      <div class="wave-indicator">
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+      </div>
+    </button>
+    <span id="status">Initializing...</span>
+  </div>
+
+  <script>
+    class FridayVoiceAssistant {
+      constructor() {
+        this.chat = document.getElementById('chat');
+        this.btn = document.getElementById('speakBtn');
+        this.status = document.getElementById('status');
+        this.waveIndicator = this.btn.querySelector('.wave-indicator');
+        
+        this.isRecording = false;
+        this.mediaRecorder = null;
+        this.audioChunks = [];
+        this.stream = null;
+        
+        // Configuration
+        this.apiUrl = 'http://127.0.0.1:8000/voice_chat';
+        this.maxRecordingTime = 30000; // 30 seconds max
+        this.recordingTimeout = null;
+        
+        this.init();
+      }
+      
+      async init() {
+        try {
+          // Check if browser supports required APIs
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('Your browser does not support audio recording');
+          }
+          
+          // Request microphone permission
+          this.stream = await navigator.mediaDevices.getUserMedia({ 
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              sampleRate: 16000
+            } 
+          });
+          
+          this.setupEventListeners();
+          this.updateStatus('Ready to record');
+          this.btn.disabled = false;
+          
+        } catch (error) {
+          this.showError(`Microphone access denied: ${error.message}`);
+          this.updateStatus('Microphone access required');
+        }
+      }
+      
+      setupEventListeners() {
+        this.btn.addEventListener('click', () => this.toggleRecording());
+        
+        // Keyboard shortcuts
+        document.addEventListener('keydown', (e) => {
+          if (e.code === 'Space' && !this.btn.disabled) {
+            e.preventDefault();
+            this.toggleRecording();
+          }
+        });
+        
+        // Prevent page unload during recording
+        window.addEventListener('beforeunload', (e) => {
+          if (this.isRecording) {
+            e.preventDefault();
+            e.returnValue = '';
+          }
+        });
+      }
+      
+      async toggleRecording() {
+        if (!this.isRecording) {
+          await this.startRecording();
+        } else {
+          await this.stopRecording();
+        }
+      }
+      
+      async startRecording() {
+        try {
+          this.btn.disabled = true;
+          this.audioChunks = [];
+          
+          // Create MediaRecorder
+          this.mediaRecorder = new MediaRecorder(this.stream, {
+            mimeType: this.getSupportedMimeType()
+          });
+          
+          this.mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+              this.audioChunks.push(event.data);
+            }
+          };
+          
+          this.mediaRecorder.onstop = () => {
+            this.processRecording();
+          };
+          
+          this.mediaRecorder.onerror = (error) => {
+            this.showError(`Recording error: ${error.error}`);
+            this.resetRecordingState();
+          };
+          
+          // Start recording
+          this.mediaRecorder.start(100); // Collect data every 100ms
+          this.isRecording = true;
+          
+          // Update UI
+          this.updateStatus('Recording... (Press again to stop)');
+          this.btn.textContent = '⏹ Stop Recording';
+          this.btn.classList.add('recording');
+          this.waveIndicator.classList.add('active');
+          this.btn.disabled = false;
+          
+          // Set maximum recording time
+          this.recordingTimeout = setTimeout(() => {
+            if (this.isRecording) {
+              this.stopRecording();
+            }
+          }, this.maxRecordingTime);
+          
+        } catch (error) {
+          this.showError(`Failed to start recording: ${error.message}`);
+          this.resetRecordingState();
+        }
+      }
+      
+      async stopRecording() {
+        if (!this.isRecording) return;
+        
+        this.btn.disabled = true;
+        this.isRecording = false;
+        
+        // Clear timeout
+        if (this.recordingTimeout) {
+          clearTimeout(this.recordingTimeout);
+          this.recordingTimeout = null;
+        }
+        
+        // Stop MediaRecorder
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+          this.mediaRecorder.stop();
+        }
+        
+        // Update UI
+        this.updateStatus('Processing audio...');
+        this.btn.textContent = '🎤 Record';
+        this.btn.classList.remove('recording');
+        this.waveIndicator.classList.remove('active');
+      }
+      
+      async processRecording() {
+        try {
+          if (this.audioChunks.length === 0) {
+            throw new Error('No audio data recorded');
+          }
+          
+          // Create blob from recorded chunks
+          const audioBlob = new Blob(this.audioChunks, { 
+            type: this.getSupportedMimeType() 
+          });
+          
+          // Check if audio is too short
+          if (audioBlob.size < 1000) { // Less than 1KB
+            throw new Error('Recording too short, please try again');
+          }
+          
+          // Convert to WAV if needed and send to API
+          await this.sendAudioToAPI(audioBlob);
+          
+        } catch (error) {
+          this.showError(`Processing failed: ${error.message}`);
+        } finally {
+          this.resetRecordingState();
+        }
+      }
+      
+      async sendAudioToAPI(audioBlob) {
+        try {
+          this.updateStatus('Converting audio...');
+          
+          // Convert audio to WAV format
+          const wavBlob = await this.convertToWav(audioBlob);
+          
+          this.updateStatus('Sending to FRIDAY...');
+          
+          // Add user message to chat
+          this.addMessage('user', 'Voice message sent');
+          
+          // Show thinking indicator
+          const thinkingMsg = this.addThinkingMessage();
+          
+          // Create FormData
+          const formData = new FormData();
+          formData.append('file', wavBlob, 'recording.wav');
+          
+          // Send to API
+          const response = await fetch(this.apiUrl, {
+            method: 'POST',
+            body: formData
+          });
+          
+          if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`API Error (${response.status}): ${errorText}`);
+          }
+          
+          // Remove thinking message
+          this.removeThinkingMessage(thinkingMsg);
+          
+          // Handle audio response
+          const audioResponse = await response.blob();
+          await this.playAudioResponse(audioResponse);
+          
+          this.updateStatus('Ready to record');
+          
+        } catch (error) {
+          this.showError(`Failed to communicate with FRIDAY: ${error.message}`);
+          this.updateStatus('Error - Ready to retry');
+        }
+      }
+      
+      async playAudioResponse(audioBlob) {
+        try {
+          // Create audio URL
+          const audioUrl = URL.createObjectURL(audioBlob);
+          
+          // Create audio element
+          const audio = new Audio(audioUrl);
+          
+          // Add FRIDAY message to chat
+          this.addMessage('friday', 'Voice response playing...');
+          
+          // Play audio
+          audio.oncanplaythrough = () => {
+            this.updateStatus('FRIDAY is speaking...');
+            audio.play();
+          };
+          
+          audio.onended = () => {
+            URL.revokeObjectURL(audioUrl);
+            this.updateStatus('Ready to record');
+          };
+          
+          audio.onerror = (error) => {
+            URL.revokeObjectURL(audioUrl);
+            throw new Error('Failed to play audio response');
+          };
+          
+        } catch (error) {
+          this.showError(`Audio playback failed: ${error.message}`);
+        }
+      }
+      
+      addMessage(type, text) {
+        const msgEl = document.createElement('div');
+        msgEl.className = `msg ${type}`;
+        
+        const labelEl = document.createElement('div');
+        labelEl.className = 'label';
+        labelEl.textContent = type === 'user' ? 'You:' : 'FRIDAY:';
+        
+        const contentEl = document.createElement('div');
+        contentEl.className = 'content';
+        contentEl.textContent = text;
+        
+        msgEl.appendChild(labelEl);
+        msgEl.appendChild(contentEl);
+        
+        this.chat.appendChild(msgEl);
+        this.scrollToBottom();
+        
+        return msgEl;
+      }
+      
+      addThinkingMessage() {
+        const msgEl = document.createElement('div');
+        msgEl.className = 'msg thinking';
+        msgEl.textContent = 'FRIDAY is thinking...';
+        
+        this.chat.appendChild(msgEl);
+        this.scrollToBottom();
+        
+        return msgEl;
+      }
+      
+      removeThinkingMessage(msgEl) {
+        if (msgEl && msgEl.parentNode) {
+          msgEl.parentNode.removeChild(msgEl);
+        }
+      }
+      
+      showError(message) {
+        const errorEl = document.createElement('div');
+        errorEl.className = 'error';
+        errorEl.textContent = `❌ ${message}`;
+        
+        this.chat.appendChild(errorEl);
+        this.scrollToBottom();
+        
+        // Auto-remove error after 5 seconds
+        setTimeout(() => {
+          if (errorEl.parentNode) {
+            errorEl.parentNode.removeChild(errorEl);
+          }
+        }, 5000);
+      }
+      
+      updateStatus(text) {
+        this.status.textContent = text;
+      }
+      
+      scrollToBottom() {
+        this.chat.scrollTop = this.chat.scrollHeight;
+      }
+      
+      resetRecordingState() {
+        this.isRecording = false;
+        this.btn.disabled = false;
+        this.btn.textContent = '🎤 Record';
+        this.btn.classList.remove('recording');
+        this.waveIndicator.classList.remove('active');
+        this.audioChunks = [];
+        
+        if (this.recordingTimeout) {
+          clearTimeout(this.recordingTimeout);
+          this.recordingTimeout = null;
+        }
+      }
+      
+      async convertToWav(audioBlob) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = async (e) => {
+            try {
+              const arrayBuffer = e.target.result;
+              const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+              const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+              
+              // Convert to WAV
+              const wavBuffer = this.audioBufferToWav(audioBuffer);
+              const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
+              
+              resolve(wavBlob);
+            } catch (error) {
+              reject(error);
+            }
+          };
+          reader.onerror = reject;
+          reader.readAsArrayBuffer(audioBlob);
+        });
+      }
+      
+      audioBufferToWav(buffer) {
+        const length = buffer.length;
+        const numberOfChannels = buffer.numberOfChannels;
+        const sampleRate = buffer.sampleRate;
+        const format = 1; // PCM
+        const bitDepth = 16;
+        
+        const bytesPerSample = bitDepth / 8;
+        const blockAlign = numberOfChannels * bytesPerSample;
+        const byteRate = sampleRate * blockAlign;
+        const dataSize = length * blockAlign;
+        const bufferSize = 44 + dataSize;
+        
+        const arrayBuffer = new ArrayBuffer(bufferSize);
+        const view = new DataView(arrayBuffer);
+        
+        // WAV header
+        const writeString = (offset, string) => {
+          for (let i = 0; i < string.length; i++) {
+            view.setUint8(offset + i, string.charCodeAt(i));
+          }
+        };
+        
+        writeString(0, 'RIFF');
+        view.setUint32(4, bufferSize - 8, true);
+        writeString(8, 'WAVE');
+        writeString(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, format, true);
+        view.setUint16(22, numberOfChannels, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, byteRate, true);
+        view.setUint16(32, blockAlign, true);
+        view.setUint16(34, bitDepth, true);
+        writeString(36, 'data');
+        view.setUint32(40, dataSize, true);
+        
+        // Convert audio data
+        const channels = [];
+        for (let i = 0; i < numberOfChannels; i++) {
+          channels.push(buffer.getChannelData(i));
+        }
+        
+        let offset = 44;
+        for (let i = 0; i < length; i++) {
+          for (let channel = 0; channel < numberOfChannels; channel++) {
+            const sample = Math.max(-1, Math.min(1, channels[channel][i]));
+            view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
+            offset += 2;
+          }
+        }
+        
+        return arrayBuffer;
+      }
+      
+      getSupportedMimeType() {
+        // Force WAV format for better compatibility
+        const types = [
+          'audio/wav',
+          'audio/webm;codecs=opus',
+          'audio/webm',
+          'audio/ogg;codecs=opus'
+        ];
+        
+        for (const type of types) {
+          if (MediaRecorder.isTypeSupported(type)) {
+            return type;
+          }
+        }
+        
+        return 'audio/wav'; // Fallback
+      }
+    }
+    
+    // Initialize the assistant when page loads
+    document.addEventListener('DOMContentLoaded', () => {
+      new FridayVoiceAssistant();
+    });
+  </script>
+</body>
+</html>

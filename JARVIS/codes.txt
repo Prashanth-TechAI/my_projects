@@ -1,0 +1,321 @@
+tts.py:
+
+import subprocess
+import io
+
+# Set your preferred voice
+VOICE = "en_US/ljspeech_low"  # or "en_US/vctk_low"
+
+def synthesize(text: str) -> bytes:
+    # Use Mimic3 CLI to generate speech
+    result = subprocess.run(
+        ["mimic3", "--voice", VOICE, text],
+        capture_output=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Mimic3 synthesis failed:\n" + result.stderr.decode())
+    return result.stdout
+
+............................................................
+
+stt.py:
+
+import whisper
+import io
+import tempfile
+import soundfile as sf
+import numpy as np
+
+_model = None
+
+def init_stt(size="small"):
+    global _model
+    if _model is None:
+        _model = whisper.load_model(size)
+    return _model
+
+def transcribe(wav_bytes: bytes, sample_rate=16000) -> str:
+    data, sr = sf.read(io.BytesIO(wav_bytes), dtype='float32')
+    if len(data) < 10:
+        # Audio too short—skip resample
+        target_path = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
+        sf.write(target_path, data, sr, format="WAV")
+    else:
+        if sr != sample_rate:
+            try:
+                import resampy
+                data = resampy.resample(data.T if data.ndim > 1 else data, sr, sample_rate)
+                sr = sample_rate
+                # skip if too short, see SO discussion :contentReference[oaicite:2]{index=2}
+            except ImportError:
+                pass
+        target_path = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
+        sf.write(target_path, data.T if data.ndim > 1 else data, sr, format="WAV")
+
+    result = _model.transcribe(target_path)
+    return result["text"].strip()
+
+....................................................
+
+recorder.py:
+
+import queue
+import numpy as np
+import sounddevice as sd
+
+class Recorder:
+    def __init__(self, threshold, sample_rate, debug=False):
+        self.threshold     = threshold
+        self.sample_rate   = sample_rate
+        self.debug         = debug
+        self.frame_len     = int(0.02 * sample_rate)
+        self.buf           = []
+        self.silence_frames= 0
+        self.q             = queue.Queue()
+
+        self.stream = sd.InputStream(
+            samplerate=sample_rate,
+            channels=1,
+            dtype="float32",
+            blocksize=self.frame_len,
+            callback=self._callback,
+        )
+
+    def _callback(self, indata, frames, time, status):
+        frame = indata[:,0]
+        rms   = float(np.sqrt((frame**2).mean()))
+        if self.debug:
+            print(f"[VAD] rms={rms:.3f}")
+        self.buf.append(frame.copy())
+        if rms < self.threshold:
+            self.silence_frames += 1
+            if self.silence_frames * self.frame_len / self.sample_rate > 0.3:
+                audio = np.concatenate(self.buf)
+                self.buf, self.silence_frames = [], 0
+                int16 = (audio * 32767).astype(np.int16)
+                self.q.put(int16)
+        else:
+            self.silence_frames = 0
+
+    def start(self):  self.stream.start()
+    def stop(self):   self.stream.stop()
+    def close(self):  self.stream.close()
+
+def calibrate_noise(duration, sample_rate):
+    import numpy as np
+    data = sd.rec(int(duration*sample_rate), samplerate=sample_rate, channels=1)
+    sd.wait()
+    rms = float(np.sqrt((data.flatten()**2).mean()))
+    return max(rms*0.5, 0.01)
+
+
+................................................
+
+app.py:
+
+#!/usr/bin/env python3
+import io, os
+import numpy as np
+from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from dotenv import load_dotenv
+from openai import OpenAI, OpenAIError
+from pydantic import BaseModel, Field
+
+from stt import init_stt, transcribe
+from tts import synthesize
+from recorder import Recorder, calibrate_noise
+
+# ─── Request/Response models ───────────────────────────────
+class ChatRequest(BaseModel):
+    text: str = Field(..., example="Hello Friday, how are you?")
+
+class ChatResponse(BaseModel):
+    reply: str = Field(..., example="Hi there! I'm doing great.")
+
+load_dotenv()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+MODEL_NAME     = os.getenv("MODEL_NAME", "gpt-4")
+WHISPER_SIZE   = os.getenv("WHISPER_SIZE", "small")
+SAMPLE_RATE    = 16000  # Hz
+
+if not OPENAI_API_KEY:
+    raise RuntimeError("🔑 Set OPENAI_API_KEY in .env")
+
+openai = OpenAI(api_key=OPENAI_API_KEY)
+init_stt(WHISPER_SIZE)
+
+history = [{
+    "role": "system",
+    "content": (
+        "You are FRIDAY, a concise, friendly female AI assistant dedicated exclusively to serving your boss. "
+        "Keep answers simple, very short (two lines max), to the point in simple english, and pepper them with jovial humor."
+    )
+}]
+
+
+app = FastAPI(title="FRIDAY Voice Assistant")
+
+_recorder = Recorder(threshold=calibrate_noise(duration=1, sample_rate=SAMPLE_RATE),
+                     sample_rate=SAMPLE_RATE)
+
+@app.post("/record/start")
+async def record_start():
+    try:
+        _recorder.start()
+    except Exception as e:
+        raise HTTPException(500, f"Recorder start failed: {e}")
+    return {"status": "recording started"}
+
+@app.post("/record/stop")
+async def record_stop(background_tasks: BackgroundTasks):
+    try:
+        _recorder.stop()
+    except Exception as e:
+        raise HTTPException(500, f"Recorder stop failed: {e}")
+    background_tasks.add_task(_process_recorded)
+    return {"status": "recording stopped"}
+
+def _process_recorded():
+    # Read all queued segments and form WAV bytes
+    frames = []
+    while not _recorder.q.empty():
+        frames.append(_recorder.q.get())
+    if not frames:
+        return
+    audio = np.concatenate(frames).astype(np.int16)
+    wav_bytes = io.BytesIO()
+    import soundfile as sf
+    sf.write(wav_bytes, audio, SAMPLE_RATE, format="WAV")
+    # Example: auto-transcribe and store or log
+    try:
+        text = transcribe(wav_bytes.getvalue(), SAMPLE_RATE)
+        print(f"[REC TRANSCRIBE] {text}")
+    except Exception as e:
+        print(f"[REC PROCESS ERROR] {e}")
+    _recorder.buf.clear()
+    _recorder.silence_frames = 0
+
+# ─── Existing endpoints (unchanged) ───────────────────────
+@app.post("/transcribe")
+async def api_transcribe(file: UploadFile = File(...)):
+    if not file.content_type.startswith("audio/"):
+        raise HTTPException(400, "Expected audio file")
+    wav = await file.read()
+    try:
+        text = transcribe(wav, SAMPLE_RATE)
+    except Exception as e:
+        raise HTTPException(500, f"STT error: {e}")
+    return {"text": text}
+
+@app.post("/chat", response_model=ChatResponse)
+async def api_chat(req: ChatRequest):
+    user_text = req.text.strip()
+    if not user_text:
+        raise HTTPException(400, "Missing 'text'")
+    history.append({"role": "user", "content": user_text})
+    try:
+        resp = openai.chat.completions.create(
+            model=MODEL_NAME,
+            messages=history,
+            temperature=0.7,
+            max_tokens=150
+        )
+        reply = resp.choices[0].message.content.strip()
+    except OpenAIError as e:
+        raise HTTPException(500, f"LLM error: {e}")
+    history.append({"role": "assistant", "content": reply})
+    if len(history) > 20:
+        del history[:-20]
+    return {"reply": reply}
+
+@app.post("/speak")
+async def api_speak(req: ChatRequest):
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(400, "Missing 'text'")
+    try:
+        wav = synthesize(text)
+    except Exception as e:
+        raise HTTPException(500, f"TTS error: {e}")
+    return StreamingResponse(io.BytesIO(wav), media_type="audio/wav")
+
+
+@app.post("/voice_chat")
+async def voice_chat(file: UploadFile = File(...)):
+    try:
+        # Debug: Print file info
+        print(f"Received file: {file.filename}")
+        print(f"Content type: {file.content_type}")
+        print(f"File size: {file.size} bytes")
+        
+        # 1) Validate upload
+        if not file.content_type.startswith("audio/"):
+            print(f"Invalid content type: {file.content_type}")
+            raise HTTPException(400, "Please upload an audio file")
+        
+        wav_bytes = await file.read()
+        print(f"Read {len(wav_bytes)} bytes")
+        
+        # 2) Transcribe to text
+        try:
+            user_text = transcribe(wav_bytes, SAMPLE_RATE)
+            print(f"Transcribed text: {user_text}")
+        except Exception as e:
+            print(f"Transcription error: {e}")
+            raise HTTPException(500, f"STT failed: {e}")
+        
+        # 3) Send transcript to LLM
+        history.append({"role": "user", "content": user_text})
+        try:
+            resp = openai.chat.completions.create(
+                model=MODEL_NAME,
+                messages=history,
+                temperature=0.7,
+                max_tokens=150
+            )
+            reply_text = resp.choices[0].message.content.strip()
+            print(f"LLM response: {reply_text}")
+        except OpenAIError as e:
+            print(f"OpenAI error: {e}")
+            raise HTTPException(500, f"LLM error: {e}")
+        
+        # 4) Record assistant reply in history
+        history.append({"role": "assistant", "content": reply_text})
+        if len(history) > 20:
+            del history[:-20]
+        
+        # 5) Synthesize the reply back to speech
+        try:
+            wav_out = synthesize(reply_text)
+            print(f"Synthesized {len(wav_out)} bytes of audio")
+        except Exception as e:
+            print(f"TTS error: {e}")
+            raise HTTPException(500, f"TTS failed: {e}")
+        
+        # 6) Stream the WAV back
+        return StreamingResponse(
+            io.BytesIO(wav_out),
+            media_type="audio/wav"
+        )
+        
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(500, f"Unexpected error: {e}")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount(
+    "/",
+    StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"), html=True),
+    name="static"
+)
