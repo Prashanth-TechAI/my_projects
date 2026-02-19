@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-dotenv
+websockets
+openai
+requests
+scipy
+numpy
+deepgram-sdk
+httpx
+pydantic-settings
+tiktoken
